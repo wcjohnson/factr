@@ -18,6 +18,7 @@
     "start": "node dist/cli.js",
     "dev": "node src/cli.ts",
     "test": "npm run build && node --test",
+    "release": "npm test && npm version minor --git-tag-version --tag-version-prefix=\"\" --message=\"release: %s\" && npm publish --access public",
     "prepack": "npm run build",
     "prepublishOnly": "npm test"
   },

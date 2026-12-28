@@ -34,11 +34,18 @@ compiled CLI.
 ```sh
 npm pack --dry-run
 npm login
-npm publish --access public
+npm run release
 ```
 
-Publishing requires access to the `factorio-factr` package name on npm. Publishing
-runs the CLI tests, and packing automatically builds the distributable.
+Publishing requires access to the `factorio-factr` package name on npm and a
+clean Git working tree. The release command tests, increments the minor version,
+commits `package.json` and `package-lock.json` as `release: <version>`, creates
+a tag named `<version>`, and publishes publicly. Publishing runs the CLI tests
+again, and packing automatically builds the distributable. The commit and tag
+are local; push them separately after a successful publish. If publishing fails,
+the commit and tag remain: resolve the error and retry `npm publish --access public`
+without running the release command again.
+
 Only compiled output and npm's automatically included package metadata and README
 are shipped; source and development tests are excluded.
 
