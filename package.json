@@ -1,6 +1,6 @@
 {
   "name": "factorio-factr",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A CLI for running unit tests using Factorio's headless testing modes.",
   "type": "module",
   "bin": {
