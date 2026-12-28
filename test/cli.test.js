@@ -6,14 +6,14 @@ import { fileURLToPath } from "node:url";
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
 for (const args of [[], ["--help"], ["-h"]]) {
-  test(`shows skeleton help for ${JSON.stringify(args)}`, () => {
+  test(`shows help for ${JSON.stringify(args)}`, () => {
     const result = spawnSync(process.execPath, [cli, ...args], {
       encoding: "utf8",
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0);
     assert.match(result.stdout, /Usage: factr/);
-    assert.match(result.stdout, /not implemented yet/);
+    assert.match(result.stdout, /-h, --help\s+Show this help message/);
     assert.equal(result.stderr, "");
   });
 }
