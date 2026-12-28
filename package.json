@@ -1,0 +1,33 @@
+{
+  "name": "factorio-factr",
+  "version": "0.1.0",
+  "description": "A CLI for running unit tests in headless Factorio.",
+  "type": "module",
+  "bin": {
+    "factr": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "start": "node dist/cli.js",
+    "dev": "node src/cli.ts",
+    "test": "npm run build && node --test",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "factorio",
+    "test-runner",
+    "cli"
+  ],
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}
