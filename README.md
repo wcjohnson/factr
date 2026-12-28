@@ -4,15 +4,21 @@ FACTR is the Factorio Automated CLI Test Runner, a CLI tool to run unit tests in
 
 ## Install
 
-Requires Node.js 22.18.0 or newer. Once published to npm:
+Requires Node.js 22.18.0 or newer. 
+
+```sh
+npx factorio-factr --help
+```
+`npx` may prompt for permission to download the package.
+
+Or install globally with:
 
 ```sh
 npm install --global factorio-factr
 factr --help
 ```
 
-Running `factr` without arguments also displays help. Unsupported arguments exit
-with status 1.
+Running `factr` without arguments also displays help.
 
 ## Local Development
 
