@@ -7,12 +7,12 @@ if (unsupportedArg !== undefined) {
   console.error(`Unknown argument: ${unsupportedArg}\nRun factr --help for usage.`);
   process.exitCode = 1;
 } else {
-  console.log(`factr - Factorio test runner
+  console.log(`factr - Factorio Automated CLI Test Runner
 
 Usage: factr [--help]
 
 Options:
   -h, --help  Show this help message
 
-This is a project skeleton. Test-running functionality is not implemented yet.`);
+`);
 }
