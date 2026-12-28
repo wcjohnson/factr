@@ -1,18 +1,15 @@
 #!/usr/bin/env node
 
-const args = process.argv.slice(2);
-const unsupportedArg = args.find((arg) => arg !== "--help" && arg !== "-h");
+import { Command } from "commander";
 
-if (unsupportedArg !== undefined) {
-  console.error(`Unknown argument: ${unsupportedArg}\nRun factr --help for usage.`);
-  process.exitCode = 1;
-} else {
-  console.log(`factr - Factorio Automated CLI Test Runner
+const program = new Command()
+  .name("factr")
+  .usage("[--help]")
+  .addHelpText("before", "factr - Factorio Automated CLI Test Runner\n")
+  .helpOption(false)
+  .option("-h, --help", "Show this help message")
+  .allowExcessArguments(false)
+  .showHelpAfterError("Run factr --help for usage.");
 
-Usage: factr [--help]
-
-Options:
-  -h, --help  Show this help message
-
-`);
-}
+program.parse();
+program.outputHelp();
