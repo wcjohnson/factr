@@ -18,16 +18,13 @@ export const builtin_mods = {
 export class ModList {
   mods: ModListEntry[];
   mod_path: string;
-  loaded: Promise<void>;
 
   constructor(mod_path: string) {
     this.mods = [];
     this.mod_path = mod_path;
-    this.loaded = this.load();
   }
 
   public async load() {
-    // Implement loading logic here, e.g., reading mod list from a file
     try {
       const data = await fsp.readFile(
         path.resolve(this.mod_path, './mod-list.json'),

@@ -2,9 +2,10 @@
 
 import type { PropertyTreeData } from './util/PropertyTree.ts';
 import { PropertyTreeType, loadPTree, savePTree } from './util/PropertyTree.ts';
-import type { BufferStream } from './util/BufferStream.ts';
+import { BufferStream } from './util/BufferStream.ts';
 import { MapVersion } from './util/MapVersion.ts';
 import assert from 'assert';
+import * as fsp from 'node:fs/promises';
 
 export type ModSettingsScopeName =
   'startup' | 'runtime-global' | 'runtime-per-user';
@@ -31,10 +32,23 @@ export type ModSettingsData = {
 };
 
 export class ModSettings {
-  readonly version: MapVersion;
-  private readonly _settings: ModSettingsData;
+  version: MapVersion | undefined;
+  settings: ModSettingsData;
+  path: string;
+  private _loaded: boolean;
 
-  constructor(b: BufferStream) {
+  constructor(path: string) {
+    this.path = path;
+    this.version = undefined;
+    this.settings = {
+      ['startup']: {},
+      ['runtime-global']: {},
+      ['runtime-per-user']: {},
+    };
+    this._loaded = false;
+  }
+
+  private setFromBufferStream(b: BufferStream) {
     this.version = MapVersion.load(b.read(9));
     const tree = loadPTree(b);
     assert(tree.type === PropertyTreeType.dictionary);
@@ -113,20 +127,20 @@ export class ModSettings {
         }
       }
     }
-    this._settings = loading;
+    this.settings = loading;
   }
 
-  public get settings(): Readonly<ModSettingsData> {
-    return this._settings;
-  }
+  private toBuffer(): Buffer {
+    if (this.version === undefined) {
+      throw new Error('Cannot save ModSettings without a version');
+    }
 
-  save(): Buffer {
     const tree: PropertyTreeData = {
       type: PropertyTreeType.dictionary,
       value: {},
     };
     for (const scopename of ModSettingsScopeNames) {
-      const scope = this._settings[scopename];
+      const scope = this.settings[scopename];
       const treescope: PropertyTreeData = {
         type: PropertyTreeType.dictionary,
         value: {},
@@ -217,22 +231,33 @@ export class ModSettings {
     return Buffer.concat([this.version.save(), savePTree(tree)]);
   }
 
+  async load() {
+    const buffer = await fsp.readFile(this.path);
+    const stream = new BufferStream(buffer);
+    this.setFromBufferStream(stream);
+    this._loaded = true;
+  }
+
+  async save() {
+    await fsp.writeFile(this.path, this.toBuffer());
+  }
+
   set(type: ModSettingsScopeName, key: string, value?: ModSettingsValue) {
     if (value === undefined) {
-      delete this._settings[type][key];
+      delete this.settings[type][key];
     } else {
-      this._settings[type][key] = value;
+      this.settings[type][key] = value;
     }
   }
 
   get(type: ModSettingsScopeName, key: string): ModSettingsValue | undefined {
-    return this._settings[type][key];
+    return this.settings[type][key];
   }
 
   *list() {
-    for (const scope in this._settings) {
-      for (const setting in this._settings[scope as ModSettingsScopeName]) {
-        const value = this._settings[scope as ModSettingsScopeName][setting]!;
+    for (const scope in this.settings) {
+      for (const setting in this.settings[scope as ModSettingsScopeName]) {
+        const value = this.settings[scope as ModSettingsScopeName][setting]!;
         yield {
           scope: scope,
           setting: setting,
