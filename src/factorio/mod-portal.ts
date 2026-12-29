@@ -1,3 +1,5 @@
+// Some code from FMTK: src/ModManager.ts
+
 import type { ModInfo } from './mod-info.ts';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
