@@ -7,6 +7,8 @@ export interface ModListEntry {
   version?: string;
 }
 
+export type ModListData = ModListEntry[];
+
 export const builtin_mods = {
   ['base']: true,
   ['elevated-rails']: true,
