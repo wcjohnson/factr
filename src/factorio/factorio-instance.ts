@@ -9,7 +9,7 @@ import {
   replacePathCookies,
   getDefaultConfigPath,
 } from './util/system-paths.js';
-import type { ModSettings } from './mod-settings.ts';
+import { ModSettings } from './mod-settings.js';
 
 export class FactorioInstance {
   readonly binary_path: string;
@@ -87,6 +87,10 @@ export class FactorioInstance {
       env: { ...process.env, SteamAppId: '427520' },
     });
   }
+
+  public getModsPath(): string {
+    return path.posix.normalize(path.resolve(this.write_data_path, 'mods'));
+  }
 }
 
 export class FactorioInstanceModded extends FactorioInstance {
@@ -104,7 +108,7 @@ export class FactorioInstanceModded extends FactorioInstance {
   }
 
   public override async run(args: string[] = []) {
-    return super.run([...args, '--mod-directory', this.mods.mod_path]);
+    return super.run([...args, '--mod-directory', this.mods.path]);
   }
 }
 
@@ -118,4 +122,26 @@ export async function createFactorioInstance(
   const config_ini = new ConfigIni(config_ini_path, read_only_config);
   await config_ini.load(true);
   return new FactorioInstance(binary_path, config_ini);
+}
+
+export async function createModdedFactorioInstance(
+  base_instance: FactorioInstance,
+  fail_on_missing_files?: boolean,
+  override_mods_path?: string,
+): Promise<FactorioInstanceModded> {
+  const mods_path = override_mods_path ?? base_instance.getModsPath();
+
+  const mod_list = new ModList(path.resolve(mods_path, './mod-list.json'));
+  const list_loaded = await mod_list.load();
+  if (fail_on_missing_files && !list_loaded) {
+    throw new Error(`Mod list not found at ${mods_path}`);
+  }
+
+  const mod_settings = new ModSettings(mods_path);
+  const settings_loaded = await mod_settings.load();
+  if (fail_on_missing_files && !settings_loaded) {
+    throw new Error(`Mod settings not found at ${mods_path}`);
+  }
+
+  return new FactorioInstanceModded(base_instance, mod_list, mod_settings);
 }

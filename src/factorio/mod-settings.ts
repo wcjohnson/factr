@@ -7,6 +7,8 @@ import { MapVersion } from './util/MapVersion.ts';
 import assert from 'assert';
 import * as fsp from 'node:fs/promises';
 
+export const DEFAULT_MAP_VERSION = new MapVersion(2, 1, 28, 4, 0);
+
 export type ModSettingsScopeName =
   'startup' | 'runtime-global' | 'runtime-per-user';
 
@@ -32,14 +34,14 @@ export type ModSettingsData = {
 };
 
 export class ModSettings {
-  version: MapVersion | undefined;
+  version: MapVersion;
   settings: ModSettingsData;
-  path: string;
+  readonly path: string;
   private _loaded: boolean;
 
   constructor(path: string) {
     this.path = path;
-    this.version = undefined;
+    this.version = DEFAULT_MAP_VERSION;
     this.settings = {
       ['startup']: {},
       ['runtime-global']: {},
@@ -232,10 +234,16 @@ export class ModSettings {
   }
 
   async load() {
-    const buffer = await fsp.readFile(this.path);
-    const stream = new BufferStream(buffer);
-    this.setFromBufferStream(stream);
-    this._loaded = true;
+    try {
+      const buffer = await fsp.readFile(this.path);
+      const stream = new BufferStream(buffer);
+      this.setFromBufferStream(stream);
+      this._loaded = true;
+      return true;
+    } catch {
+      this._loaded = false;
+    }
+    return false;
   }
 
   async save() {

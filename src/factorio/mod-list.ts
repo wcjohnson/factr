@@ -17,32 +17,34 @@ export const builtin_mods = {
 
 export class ModList {
   mods: ModListEntry[];
-  mod_path: string;
+  path: string;
 
   constructor(mod_path: string) {
     this.mods = [];
-    this.mod_path = mod_path;
+    this.path = mod_path;
   }
 
   public async load() {
     try {
       const data = await fsp.readFile(
-        path.resolve(this.mod_path, './mod-list.json'),
+        path.resolve(this.path, './mod-list.json'),
         'utf8',
       );
       const json = JSON.parse(data);
       if (Array.isArray(json.mods)) {
         this.mods = json.mods;
+        return true;
       }
     } catch {
       this.mods = [];
     }
+    return false;
   }
 
   public async save() {
     const data = JSON.stringify({ mods: this.mods }, null, 2);
     await fsp.writeFile(
-      path.resolve(this.mod_path, './mod-list.json'),
+      path.resolve(this.path, './mod-list.json'),
       data,
       'utf8',
     );
