@@ -110,6 +110,10 @@ export class FactorioInstanceModded extends FactorioInstance {
   public override async run(args: string[] = []) {
     return super.run([...args, '--mod-directory', this.mods.path]);
   }
+
+  public override getModsPath(): string {
+    return path.posix.normalize(path.resolve(this.mods.path));
+  }
 }
 
 export async function createFactorioInstance(
