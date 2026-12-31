@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import test from "node:test";
@@ -14,6 +14,7 @@ import { FactorioInstance, createFactorioInstance } from "../dist/factorio/facto
 import { Cleanroom } from "../dist/cleanroom.js";
 import { ModsDir } from "../dist/factorio/mods-dir.js";
 import { ModSettings } from "../dist/factorio/mod-settings.js";
+import { ModList } from "../dist/factorio/mod-list.js";
 import { Test, Tests, collectTests } from "../dist/test.js";
 
 async function fixture(t) {
@@ -248,6 +249,81 @@ test("reports both execution and teardown failures", async (t) => {
     assert.deepEqual(error.errors.map((cause) => cause.message), ["execution failed", "teardown failed"]);
     return true;
   });
+});
+
+test("parallel saves settle before hooks and cleanup, retaining all failures", async (t) => {
+  for (const settingsFail of [false, true]) {
+    await t.test(settingsFail ? "multiple failures" : "single failure", async (t) => {
+      const { root, base } = await fixture(t);
+      const folder = await testFolder(root, "suite", "parallel saves", {}, "");
+      await writeHooks(folder, `
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function after({ test, cleanroom }) {
+  assert.equal(await readFile(join(cleanroom.factorio.mods_dir.path, 'saved.txt'), 'utf8'), 'finished');
+  await writeFile(join(test.path, 'after.txt'), 'checked');
+}
+`);
+      const listError = new Error("mod list write failed");
+      const settingsError = new Error("mod settings write failed");
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      let signalStarted;
+      const started = new Promise((resolve) => { signalStarted = resolve; });
+      let settingsStarted = false;
+      let finished = false;
+      let savingSettings = Promise.resolve();
+      t.mock.method(ModList.prototype, "save", async () => {
+        signalStarted();
+        throw listError;
+      });
+      const save = ModSettings.prototype.save;
+      t.mock.method(ModSettings.prototype, "save", function () {
+        settingsStarted = true;
+        savingSettings = (async () => {
+          await gate;
+          await save.call(this);
+          await writeFile(join(dirname(this.path), "saved.txt"), "finished");
+          finished = true;
+          if (settingsFail) throw settingsError;
+        })();
+        return savingSettings;
+      });
+      const teardown = Cleanroom.prototype.teardown;
+      t.mock.method(Cleanroom.prototype, "teardown", async function () {
+        assert.equal(finished, true, "cleanup must not race unfinished writes");
+        await teardown.call(this);
+      });
+      const launch = t.mock.method(FactorioInstance.prototype, "run", async () => {});
+      const collected = await collectTests(base, root);
+      const run = collected.tests[0].run();
+      let settled = false;
+      const observed = run.then(() => { settled = true; }, () => { settled = true; });
+      try {
+        await started;
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(settingsStarted, true);
+        assert.equal(settled, false);
+        release();
+        await assert.rejects(run, (error) => {
+          if (settingsFail) {
+            assert.ok(error instanceof AggregateError);
+            assert.deepEqual(error.errors, [listError, settingsError]);
+          } else {
+            assert.equal(error, listError);
+          }
+          return true;
+        });
+        assert.equal(await readFile(join(folder, "after.txt"), "utf8"), "checked");
+        assert.equal(launch.mock.calls.length, 0);
+      } finally {
+        release();
+        await observed;
+        await Promise.allSettled([savingSettings]);
+      }
+    });
+  }
 });
 
 test("awaits .mjs hooks without package.json for each concurrent expanded run", { timeout: 10000 }, async (t) => {

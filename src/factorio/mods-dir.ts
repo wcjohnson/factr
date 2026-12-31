@@ -152,8 +152,9 @@ export class ModsDir {
   /**
    * Link `from` (assumed to be either a zip or folder mod in another directory)
    * into this mods directory, which must already exist, named as Factorio
-   * expects. Linking what is already there is a no-op; anything else in the way
-   * is left alone and throws. UNC paths are not supported.
+   * expects. Linking the same underlying file is a no-op; anything else in the
+   * way, including a separate copy, is left alone and throws. ZIP contents are
+   * never compared. UNC paths are not supported.
    *
    * If `from.path` is itself a link, the new link points at it rather than at its
    * target, and the OS follows the chain. Where zips can't be symlinked (Windows
@@ -169,10 +170,14 @@ export class ModsDir {
       throw new Error(`Mods path is not a directory: ${mods_path}`);
     }
     // Follows links, so a missing source or a link cycle fails here
-    const sourceStats = await fsp.stat(source, { bigint: true });
+    const [sourceStats, sourcePath, modsPath] = await Promise.all([
+      fsp.stat(source, { bigint: true }),
+      fsp.realpath(source),
+      fsp.realpath(mods_path),
+    ]);
     // Either path may itself be a link leading to a UNC path
-    assertNotUnc(await fsp.realpath(source));
-    assertNotUnc(await fsp.realpath(mods_path));
+    assertNotUnc(sourcePath);
+    assertNotUnc(modsPath);
 
     const stem = from.version ? `${from.name}_${from.version}` : from.name;
     const target = path.resolve(
@@ -184,12 +189,8 @@ export class ModsDir {
     try {
       const targetStats = await fsp.stat(target, { bigint: true });
       if (
-        (targetStats.dev === sourceStats.dev &&
-          targetStats.ino === sourceStats.ino) ||
-        // An earlier copy is a different file with the same contents
-        (from.from === 'zip' &&
-          targetStats.size === sourceStats.size &&
-          (await fsp.readFile(target)).equals(await fsp.readFile(source)))
+        targetStats.dev === sourceStats.dev &&
+        targetStats.ino === sourceStats.ino
       ) {
         return linked;
       }

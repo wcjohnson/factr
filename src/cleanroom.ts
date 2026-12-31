@@ -8,6 +8,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { ConfigIni } from './factorio/config-ini.ts';
 import { builtin_mods } from './factorio/mod-list.ts';
+import { allSettledOrThrow } from './util/async.ts';
 
 export class Cleanroom {
   base_factorio: FactorioInstanceModded;
@@ -32,9 +33,7 @@ export class Cleanroom {
 
     // Create subdirs
     const mods_dir_path = path.join(tmpdir, 'mods');
-    await fsp.mkdir(mods_dir_path, { recursive: true });
     const out_dir_path = path.join(tmpdir, 'out');
-    await fsp.mkdir(out_dir_path, { recursive: true });
 
     // Create a config ini in the temporary directory
     const config_ini_path = path.join(tmpdir, 'config.ini');
@@ -44,7 +43,11 @@ export class Cleanroom {
     config_ini.set('path', 'write-data', out_dir_path);
     config_ini.set('general', 'locale', 'auto');
     config_ini.set('other', 'enable-blueprint-storage-cloud-sync', 'false');
-    await config_ini.save();
+    await allSettledOrThrow([
+      fsp.mkdir(mods_dir_path, { recursive: true }),
+      fsp.mkdir(out_dir_path, { recursive: true }),
+      config_ini.save(),
+    ]);
 
     const base = await createFactorioInstance(
       this.base_factorio.binary_path,

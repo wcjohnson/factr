@@ -140,13 +140,15 @@ export async function createModdedFactorioInstance(
   const mods_path = override_mods_path ?? base_instance.getModsPath();
 
   const mod_list = new ModList(mods_path);
-  const list_loaded = await mod_list.load();
+  const mod_settings = new ModSettings(path.resolve(mods_path, 'mod-settings.dat'));
+  const [list_loaded, settings_loaded] = await Promise.all([
+    mod_list.load(),
+    mod_settings.load(),
+  ]);
   if (fail_on_missing_files && !list_loaded) {
     throw new Error(`Mod list not found at ${mods_path}`);
   }
 
-  const mod_settings = new ModSettings(path.resolve(mods_path, 'mod-settings.dat'));
-  const settings_loaded = await mod_settings.load();
   if (fail_on_missing_files && !settings_loaded) {
     throw new Error(`Mod settings not found at ${mods_path}`);
   }

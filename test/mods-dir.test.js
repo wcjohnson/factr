@@ -105,6 +105,34 @@ test("link follows a chain of links, and relinking is a no-op", async (t) => {
   assert.deepEqual(await mods.link(entry), linked);
 });
 
+test("link overlaps independent source and real-path checks", async (t) => {
+  const root = await tempDir(t);
+  const source = join(root, "source");
+  await modFolder(source, "1.0.0");
+  const mods = new ModsDir(join(root, "mods"));
+  await mkdir(mods.path);
+  const started = [];
+  for (const method of ["stat", "realpath"]) {
+    const original = fsp[method];
+    t.mock.method(fsp, method, async (...args) => {
+      if (args[0] === source || (method === "realpath" && args[0] === mods.path)) {
+        started.push(`${method}:${args[0]}`);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(started.length, 3, "all independent checks must start together");
+      }
+      return original(...args);
+    });
+  }
+  syncBuiltinESMExports();
+  try {
+    const linked = await mods.link({ name: "foo", version: "1.0.0", from: "folder", path: source });
+    assert.ok((await lstat(linked.path)).isSymbolicLink());
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
 test("link leaves an existing different mod alone", async (t) => {
   const root = await tempDir(t);
   await writeFile(join(root, "foo.zip"), "new");
@@ -180,7 +208,17 @@ for (const [method, denied] of [
     const linked = await mods.link(entry);
 
     assert.equal(await readFile(linked.path, "utf8"), "zip data");
-    assert.deepEqual(await mods.link(entry), linked);
+    const originalReadFile = fsp.readFile;
+    t.mock.method(fsp, "readFile", async () => {
+      assert.fail("Linking must not read ZIP contents");
+    });
+    syncBuiltinESMExports();
+    if (method === "a copy") {
+      await assert.rejects(mods.link(entry), { code: /^(EEXIST|EPERM)$/ });
+    } else {
+      assert.deepEqual(await mods.link(entry), linked);
+    }
+    assert.equal(await originalReadFile(linked.path, "utf8"), "zip data");
   });
 }
 

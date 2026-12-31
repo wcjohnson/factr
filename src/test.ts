@@ -11,6 +11,7 @@ import type { FactorioInstanceModded } from './factorio/factorio-instance.ts';
 import { Cleanroom } from './cleanroom.ts';
 import { builtin_mods } from './factorio/mod-list.ts';
 import schema from './test.schema.json' with { type: 'json' };
+import { allSettledOrThrow } from './util/async.ts';
 
 const ajv = new Ajv({ allErrors: true });
 let validateSpec: ValidateFunction<TestSpec> | undefined;
@@ -229,8 +230,10 @@ export class Test {
                 : value,
           );
         }
-        await factorio.mod_list.save();
-        await factorio.mod_settings.save();
+        await allSettledOrThrow([
+          factorio.mod_list.save(),
+          factorio.mod_settings.save(),
+        ]);
         if (this.spec.ticks !== undefined)
           args.push('--test-ticks', String(this.spec.ticks));
         if (this.spec.arg !== undefined) args.push('--test-arg', this.spec.arg);
