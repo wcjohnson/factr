@@ -333,23 +333,36 @@ FactorioInstance.prototype.run = async function (args) {
     assert.equal(record.completed, 6);
   }
 
-  const passing = spawnSync(process.execPath, [
-    "--import", pathToFileURL(preload).href, cli, "--factorio-path", binary,
-    "--tests-path", testsRoot, "--tests-filter", "second-suite/passing", "--output", "tap",
-  ], {
-    encoding: "utf8", timeout: 15000,
-    env: { ...process.env, FACTR_MOCK_LOG: log, FACTR_EXPECTED_PEAK: "1" },
-  });
-  assert.ifError(passing.error);
-  assert.equal(passing.status, 0, passing.stdout + passing.stderr);
-  assert.match(passing.stdout, /^TAP version 13\nok 1 - second-suite \/ passing\n/);
-  assert.match(passing.stdout, /\n1\.\.1\n$/);
-  assert.doesNotMatch(passing.stdout, /not ok|\u001b|total:/);
-  assert.equal(passing.stderr, "");
+  const passingName = "second-suite / passing";
+  const saveNames = ["a.zip", "b.zip"].map((name) => `second-suite / saves [${join(saves, name)}]`);
+  for (const flag of ["--test-filter", "--tests-filter"]) {
+    for (const [filter, expectedNames] of [
+      ["second-suite/passing", [passingName]],
+      ["second-suite", [passingName, ...saveNames]],
+      ["second*/sav*", saveNames],
+    ]) {
+      const passing = spawnSync(process.execPath, [
+        "--import", pathToFileURL(preload).href, cli, "--factorio-path", binary,
+        "--tests-path", testsRoot, flag, filter, "--output", "tap",
+      ], {
+        encoding: "utf8", timeout: 15000,
+        env: { ...process.env, FACTR_MOCK_LOG: log, FACTR_EXPECTED_PEAK: "1" },
+      });
+      assert.ifError(passing.error);
+      assert.equal(passing.status, 0, passing.stdout + passing.stderr);
+      assert.match(passing.stdout, /^TAP version 13\n/);
+      assert.ok(passing.stdout.endsWith(`\n1..${expectedNames.length}\n`));
+      const actualNames = [...passing.stdout.matchAll(/^ok \d+ - (.+)$/gm)].map(([, name]) => name);
+      assert.deepEqual(actualNames.sort(), [...expectedNames].sort(), `${flag} ${filter}`);
+      assert.equal(JSON.parse(await readFile(log, "utf8")).completed, expectedNames.length);
+      assert.doesNotMatch(passing.stdout, /not ok|\u001b|total:/);
+      assert.equal(passing.stderr, "");
+    }
+  }
 
   const missing = spawnSync(process.execPath, [
     cli, "--factorio-path", binary, "--tests-path", testsRoot,
-    "--tests-filter", "missing", "--output", "tap",
+    "--test-filter", "missing", "--output", "tap",
   ], { encoding: "utf8", timeout: 15000 });
   assert.ifError(missing.error);
   assert.equal(missing.status, 1, missing.stdout + missing.stderr);

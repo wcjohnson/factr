@@ -51,6 +51,7 @@ for (const [args, error] of [
   [["unexpected", "-h"], /too many arguments/],
   [["--factorio-path", "factorio"], /--tests-path is required/],
   [["--tests-path", "tests", "--tests-filter", "suite/"], /--tests-filter must be/],
+  [["--tests-path", "tests", "--test-filter", "suite/"], /--tests-filter must be/],
   [["--tests-path", "tests", "--jobs", "0"], /--jobs must be/],
   [["--tests-path", "tests", "--jobs", "1.5"], /--jobs must be/],
   [["--tests-path", "tests", "--jobs", "many"], /--jobs must be/],

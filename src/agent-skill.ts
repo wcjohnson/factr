@@ -15,8 +15,8 @@ npx factorio-factr --tests-path ./tests --tests-filter 'suite*/test*' --output t
 \`\`\`
 
 - --factorio-path "/path/to/factorio": executable override; otherwise auto-detected.
-- --tests-filter: suite glob or suite-glob/test-glob; selects directories, not
-  expanded scenario names.
+- --tests-filter (alias --test-filter): suite glob or suite-glob/test-glob;
+  selects directories, not expanded scenario names.
 - --jobs: positive integer or cores; default 2. --output: spec (default) or raw tap.
 - Exit 0 means pass; nonzero means test/runner failure. Runner errors go to stderr.
 - npx factorio-factr --help lists options; --agent-skill prints this guide.

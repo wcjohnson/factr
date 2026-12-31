@@ -91,7 +91,7 @@ If `factr` does not automatically find your Factorio binary, you can tell it whe
 npx factorio-factr --factorio-path /games/factorio/factorio.exe --tests-path ./tests
 ```
 
-If you don't want to run all the tests, you may run suites or individual tests by giving a `--test-filter`:
+If you don't want to run all the tests, you may run suites or individual tests by giving a `--test-filter` (also accepted as `--tests-filter`):
 
 ```sh
 # Run one test
@@ -99,7 +99,7 @@ npx factorio-factr --tests-path ./tests --test-filter suite/test
 # Run one suite
 npx factorio-factr --tests-path ./tests --test-filter suite
 # Run anything matching a glob
-npx factorio-factr --tests-path ./tests --test-filter suiteglob*/testglob*
+npx factorio-factr --tests-path ./tests --test-filter "suiteglob*/testglob*"
 ```
 
 By default, `factr` will launch at most 2 Factorio instances at a time; you can change the concurrency with `--jobs`:
