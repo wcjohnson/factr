@@ -127,18 +127,25 @@ export class Test {
   /** Scenario name within the mod, if any */
   scenario?: string;
 
+  before: TestHooks['before'];
+  after: TestHooks['after'];
+
   constructor(
     test_path: string,
     name: string,
     suite: string,
     spec: TestSpec,
     base_factorio: FactorioInstanceModded,
+    before?: TestHooks['before'],
+    after?: TestHooks['after'],
   ) {
     this.path = test_path;
     this.spec = spec;
     this.name = name;
     this.suite = suite;
     this.base_factorio = base_factorio;
+    this.before = before;
+    this.after = after;
   }
 
   async run() {
@@ -154,7 +161,6 @@ export class Test {
         `Test has no single resolved scenario or save: ${this.name}`,
       );
     }
-    const hooks = await loadHooks(this.path);
     const cleanroom = new Cleanroom(this.base_factorio);
     const context: TestHookContext = { test: this, cleanroom };
     let failed = false;
@@ -237,7 +243,7 @@ export class Test {
         if (this.spec.ticks !== undefined)
           args.push('--test-ticks', String(this.spec.ticks));
         if (this.spec.arg !== undefined) args.push('--test-arg', this.spec.arg);
-        await hooks.before?.(context);
+        await this.before?.(context);
         runStarted = true;
         const output = await factorio.run(args);
         result = { passed: true, output };
@@ -245,7 +251,7 @@ export class Test {
         result = { passed: false, error };
       }
       try {
-        const override: unknown = await hooks.after?.({
+        const override: unknown = await this.after?.({
           ...context,
           result: { ...result },
         });
@@ -342,6 +348,7 @@ export class Tests {
     spec: TestSpec,
     control_lua?: string,
   ): Promise<Test[]> {
+    const hooks = await loadHooks(test_path);
     const makeTest = () =>
       new Test(
         test_path,
@@ -349,6 +356,8 @@ export class Tests {
         suite,
         spec,
         this.base_factorio,
+        hooks.before,
+        hooks.after,
       );
     if (control_lua) {
       const test = makeTest();

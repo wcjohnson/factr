@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import fsp, { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -326,7 +327,7 @@ export async function after({ test, cleanroom }) {
   }
 });
 
-test("awaits .mjs hooks without package.json for each concurrent expanded run", { timeout: 10000 }, async (t) => {
+test("loads .mjs hooks once without package.json and awaits each concurrent expanded run", { timeout: 10000 }, async (t) => {
   const { root, base } = await fixture(t);
   const folder = await testFolder(root, "suite", "hooked saves", { save: "*.zip" });
   await writeFile(join(folder, "a.zip"), "");
@@ -359,8 +360,20 @@ export async function after({ test, cleanroom, result }) {
   events.push([test.name, 'after']);
 }
 `);
-  const hooks = await import(pathToFileURL(join(folder, "hooks.mjs")).href);
+  const hooksPath = join(folder, "hooks.mjs");
+  const hooks = await import(pathToFileURL(hooksPath).href);
   t.after(() => hooks.release());
+  const stat = fsp.stat;
+  let hookLookups = 0;
+  t.mock.method(fsp, "stat", async (...args) => {
+    if (args[0] === hooksPath) hookLookups++;
+    return stat(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   const modDirs = [];
   t.mock.method(FactorioInstance.prototype, "run", async function () {
     const name = await readFile(join(this.write_data_path, "input.txt"), "utf8");
@@ -369,7 +382,10 @@ export async function after({ test, cleanroom, result }) {
     return { stdout: name, stderr: "", exitCode: 0 };
   });
   const collected = await collectTests(base, root);
+  assert.equal(hookLookups, 1);
+  await rm(hooksPath);
   const tap = await text(Readable.from(collected.runAll(2)));
+  assert.equal(hookLookups, 1, "runs must use the callbacks loaded during expansion");
   assert.equal((tap.match(/^ok /gm) ?? []).length, 2, tap);
   assert.equal(hooks.contexts.length, 2);
   assert.notEqual(hooks.contexts[0].cleanroom, hooks.contexts[1].cleanroom);
@@ -380,6 +396,28 @@ export async function after({ test, cleanroom, result }) {
   for (const directory of modDirs) {
     await assert.rejects(lstat(directory), { code: "ENOENT" });
   }
+});
+
+test("direct Test runs use constructor callbacks without loading hook files", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "injected", {}, "");
+  await writeHooks(folder, "throw new Error('This module must not be loaded');");
+  const item = new Test(folder, "injected", "suite", {}, base,
+    async ({ cleanroom }) => {
+      await writeFile(join(cleanroom.factorio.write_data_path, "input.txt"), "prepared");
+    },
+    async ({ test, result }) => {
+      assert.equal(test, item);
+      assert.equal(result.output.stdout, "prepared");
+      await writeFile(join(test.path, "after.txt"), "checked");
+      return { passed: false };
+    });
+  item.control_lua = join(folder, "control.lua");
+  t.mock.method(FactorioInstance.prototype, "run", async function () {
+    return { stdout: await readFile(join(this.write_data_path, "input.txt"), "utf8") };
+  });
+  await assert.rejects(item.run(), /after hook marked test as failed/);
+  assert.equal(await readFile(join(folder, "after.txt"), "utf8"), "checked");
 });
 
 test("loads .mjs hooks beneath a CommonJS package", async (t) => {
