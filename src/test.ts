@@ -53,15 +53,11 @@ function specReporter() {
 const reporters = { spec: specReporter };
 
 function tapName(name: string): string {
-  return name.replaceAll('#', '\\#')
+  return name
+    .replaceAll('#', '\\#')
     .replaceAll('Bail out!', 'Bail out\\!')
-    .replaceAll('\r', '\\r').replaceAll('\n', '\\n');
-}
-
-interface TestTarget {
-  option: string;
-  value: string;
-  mod?: string;
+    .replaceAll('\r', '\\r')
+    .replaceAll('\n', '\\n');
 }
 
 /** Definition of the `test.json` format. */
@@ -89,7 +85,7 @@ export interface TestSpec {
 }
 
 /**
- * Represents a single test.
+ * Represents a single run of Factorio with resolved scenario or save parameters.
  *
  * Anatomy of a Test:
  * - <path>/ - Root of the test. The final folder in this path is considered the test name.
@@ -103,7 +99,7 @@ export class Test {
   /** Test specification loaded from `test.json` */
   spec: TestSpec;
 
-  /** Name of the test */
+  /** Name displayed in test results */
   name: string;
 
   /** Test suite name */
@@ -114,6 +110,15 @@ export class Test {
 
   /** Path to the control.lua script, if any */
   control_lua?: string;
+
+  /** Path to the save file, if any */
+  save?: string;
+
+  /** Mod in which the scenario resides */
+  scenario_mod?: string;
+
+  /** Scenario name within the mod, if any */
+  scenario?: string;
 
   constructor(
     test_path: string,
@@ -129,89 +134,18 @@ export class Test {
     this.base_factorio = base_factorio;
   }
 
-  async targets(): Promise<TestTarget[]> {
-    let targets: TestTarget[];
+  async run() {
+    let args: string[];
     if (this.control_lua) {
-      targets = [{ option: '--test-scenario', value: '' }];
-    } else if (this.spec.scenario && !this.spec.save) {
-      const parts = this.spec.scenario.split('/');
-      const [mod, pattern] = parts;
-      if (parts.length !== 2 || !mod || !pattern) {
-        throw new Error(`Invalid scenario pattern: ${this.spec.scenario}`);
-      }
-      if (this.spec.mods?.[mod] === false) {
-        throw new Error(`Scenario mod is disabled: ${mod}`);
-      }
-      const version = this.spec.mods?.[mod];
-      let names: string[];
-      if (Object.hasOwn(builtin_mods, mod)) {
-        const scenarios = path.join(
-          this.base_factorio.read_data_path,
-          mod,
-          'scenarios',
-        );
-        names = (await fsp.readdir(scenarios, { withFileTypes: true }))
-          .filter((entry) => entry.isDirectory())
-          .map((entry) => entry.name);
-      } else {
-        const source = await this.base_factorio.mods_dir.has(
-          mod,
-          typeof version === 'string' ? version : undefined,
-        );
-        if (!source) throw new Error(`Scenario mod not found: ${mod}`);
-        if (source.from === 'zip') {
-          if (
-            /[*?]|\[[^\]]+\]|\{[^{}]*(?:,|\.\.)[^{}]*\}|[+@!]\([^)]*\)/.test(
-              pattern,
-            )
-          ) {
-            throw new Error(
-              `Scenario globs are not supported for ZIP mods: ${mod}`,
-            );
-          }
-          return [
-            { option: '--test-scenario', value: `${mod}/${pattern}`, mod },
-          ];
-        }
-        names = (
-          await fsp.readdir(path.join(source.path, 'scenarios'), {
-            withFileTypes: true,
-          })
-        )
-          .filter((entry) => entry.isDirectory())
-          .map((entry) => entry.name);
-      }
-      targets = names
-        .filter((name) => path.posix.matchesGlob(name, pattern))
-        .sort()
-        .map((name) => ({
-          option: '--test-scenario',
-          value: `${mod}/${name}`,
-          mod,
-        }));
-    } else if (this.spec.save && !this.spec.scenario) {
-      targets = [];
-      for await (const match of fsp.glob(this.spec.save, { cwd: this.path })) {
-        const file = path.resolve(this.path, match);
-        if ((await fsp.stat(file)).isFile())
-          targets.push({ option: '--test-save', value: file });
-      }
-      targets.sort((a, b) => a.value.localeCompare(b.value));
+      args = ['--test-scenario', ''];
+    } else if (this.save && !this.scenario && !this.scenario_mod) {
+      args = ['--test-save', this.save];
+    } else if (this.scenario_mod && this.scenario && !this.save) {
+      args = ['--test-scenario', `${this.scenario_mod}/${this.scenario}`];
     } else {
       throw new Error(
-        'Specify exactly one of scenario or save, unless control.lua is present',
+        `Test has no single resolved scenario or save: ${this.name}`,
       );
-    }
-    if (!targets.length)
-      throw new Error(`No test targets match in ${this.path}`);
-
-    return targets;
-  }
-
-  /** Run one resolved target. Use Tests.runAll to schedule multiple targets. */
-  async run(target: TestTarget) {
-    if (!target) {
-      throw new Error('A resolved test target is required; use Tests.runAll to run multiple targets');
     }
     const cleanroom = new Cleanroom(this.base_factorio);
     let failed = false;
@@ -235,7 +169,12 @@ export class Test {
       await factorio.config_ini.save();
 
       const mods = { ...this.spec.mods };
-      if (target.mod && mods[target.mod] === undefined) mods[target.mod] = true;
+      if (
+        !this.control_lua &&
+        this.scenario_mod &&
+        mods[this.scenario_mod] === undefined
+      )
+        mods[this.scenario_mod] = true;
       for (const [name, version] of Object.entries(mods)) {
         if (version === false) {
           factorio.mod_list.set(name, false);
@@ -265,7 +204,7 @@ export class Test {
           path.join(scenario, 'control.lua'),
         );
         factorio.mod_list.set(mod, true);
-        target.value = `${mod}/test`;
+        args = ['--test-scenario', `${mod}/test`];
       }
       for (const setting of this.spec.settings ?? []) {
         const value = setting.value;
@@ -281,7 +220,6 @@ export class Test {
       }
       await factorio.mod_list.save();
       await factorio.mod_settings.save();
-      const args = [target.option, target.value];
       if (this.spec.ticks !== undefined)
         args.push('--test-ticks', String(this.spec.ticks));
       if (this.spec.arg !== undefined) args.push('--test-arg', this.spec.arg);
@@ -328,6 +266,8 @@ export class Tests {
   /** Base Factorio instance passed down from the runner */
   base_factorio: FactorioInstanceModded;
 
+  private collection_errors: { name: string; error: unknown }[] = [];
+
   constructor(
     path: string,
     tests: Test[],
@@ -338,6 +278,123 @@ export class Tests {
     this.base_factorio = base_factorio;
   }
 
+  async expand(
+    test_path: string,
+    name: string,
+    suite: string,
+    spec: TestSpec,
+    control_lua?: string,
+  ): Promise<Test[]> {
+    const makeTest = () =>
+      new Test(
+        test_path,
+        `${suite} / ${name}`,
+        suite,
+        spec,
+        this.base_factorio,
+      );
+    if (control_lua) {
+      const test = makeTest();
+      test.control_lua = control_lua;
+      return [test];
+    }
+
+    let tests: Test[];
+    if (spec.scenario && !spec.save) {
+      const parts = spec.scenario.split('/');
+      const [mod, pattern] = parts;
+      if (parts.length !== 2 || !mod || !pattern) {
+        throw new Error(`Invalid scenario pattern: ${spec.scenario}`);
+      }
+      if (spec.mods?.[mod] === false) {
+        throw new Error(`Scenario mod is disabled: ${mod}`);
+      }
+      const version = spec.mods?.[mod];
+      let names: string[];
+      if (Object.hasOwn(builtin_mods, mod)) {
+        names = (
+          await fsp.readdir(
+            path.join(this.base_factorio.read_data_path, mod, 'scenarios'),
+            { withFileTypes: true },
+          )
+        )
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => entry.name)
+          .filter((name) => path.posix.matchesGlob(name, pattern));
+      } else {
+        const source = await this.base_factorio.mods_dir.has(
+          mod,
+          typeof version === 'string' ? version : undefined,
+        );
+        if (!source) throw new Error(`Scenario mod not found: ${mod}`);
+        if (source.from === 'zip') {
+          if (
+            /[*?]|\[[^\]]+\]|\{[^{}]*(?:,|\.\.)[^{}]*\}|[+@!]\([^)]*\)/.test(
+              pattern,
+            )
+          ) {
+            throw new Error(
+              `Scenario globs are not supported for ZIP mods: ${mod}`,
+            );
+          }
+          names = [pattern];
+        } else {
+          names = (
+            await fsp.readdir(path.join(source.path, 'scenarios'), {
+              withFileTypes: true,
+            })
+          )
+            .filter((entry) => entry.isDirectory())
+            .map((entry) => entry.name)
+            .filter((name) => path.posix.matchesGlob(name, pattern));
+        }
+      }
+      tests = names.sort().map((scenario) => {
+        const test = makeTest();
+        test.name = `${suite}/${name}/${mod}/${scenario}`;
+        test.scenario_mod = mod;
+        test.scenario = scenario;
+        return test;
+      });
+    } else if (spec.save && !spec.scenario) {
+      const saves: string[] = [];
+      for await (const match of fsp.glob(spec.save, { cwd: test_path })) {
+        const file = path.resolve(test_path, match);
+        if ((await fsp.stat(file)).isFile()) saves.push(file);
+      }
+      tests = saves
+        .sort((a, b) => a.localeCompare(b))
+        .map((save) => {
+          const test = makeTest();
+          test.save = save;
+          if (saves.length > 1) test.name += ` [${save}]`;
+          return test;
+        });
+    } else {
+      throw new Error(
+        'Specify exactly one of scenario or save, unless control.lua is present',
+      );
+    }
+    if (!tests.length) throw new Error(`No test targets match in ${test_path}`);
+    return tests;
+  }
+
+  async add(
+    test_path: string,
+    name: string,
+    suite: string,
+    spec: TestSpec,
+    control_lua?: string,
+  ): Promise<void> {
+    try {
+      this.tests.push(
+        ...(await this.expand(test_path, name, suite, spec, control_lua)),
+      );
+    } catch (error) {
+      this.collection_errors.push({ name: `${suite} / ${name}`, error });
+    }
+  }
+
   async runAll(
     concurrency = 2,
     format: keyof typeof reporters = 'spec',
@@ -345,28 +402,20 @@ export class Tests {
     if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
       throw new Error('Concurrency must be a positive integer');
     }
-    const tasks: { name: string; run: () => Promise<void> }[] = [];
-    for (const test of this.tests) {
-      try {
-        const targets = await test.targets();
-        for (const target of targets) {
-          tasks.push({
-            name: `${test.suite} / ${
-              targets.length === 1
-                ? test.name
-                : `${test.name} [${target.value}]`
-            }`,
-            run: () => test.run(target),
-          });
-        }
-      } catch (error) {
-        tasks.push({
-          name: `${test.suite} / ${test.name}`,
-          run: async () => {
-            throw error;
-          },
-        });
-      }
+    const tasks = [
+      ...this.tests.map((test) => ({
+        name: test.name,
+        run: () => test.run(),
+      })),
+      ...this.collection_errors.map(({ name, error }) => ({
+        name,
+        run: async () => {
+          throw error;
+        },
+      })),
+    ];
+    if (!tasks.length) {
+      throw new Error(`No tests found in ${this.path} matching the filter`);
     }
 
     const reporter = reporters[format]();
@@ -386,21 +435,26 @@ export class Tests {
           error = cause;
           failed = true;
         }
-        reporter.write(`${passed ? 'ok' : 'not ok'} ${++completed} - ${tapName(task.name)}`);
+        reporter.write(
+          `${passed ? 'ok' : 'not ok'} ${++completed} - ${tapName(task.name)}`,
+        );
         if (!passed) {
           reporter.write('  ---');
           reporter.write('  operator: fail');
-          reporter.write(`  stack: ${JSON.stringify(inspect(error, { depth: 6 }))}`);
+          reporter.write(
+            `  stack: ${JSON.stringify(inspect(error, { depth: 6 }))}`,
+          );
           reporter.write('  ...');
         }
         reporter.write('# tests completed');
       }
     }
 
-    await Promise.all(Array.from(
-      { length: Math.min(concurrency, tasks.length) },
-      () => worker(),
-    ));
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, tasks.length) }, () =>
+        worker(),
+      ),
+    );
     reporter.write(`1..${tasks.length}`);
     await reporter.end(tasks.length, !failed);
     return !failed;
@@ -413,7 +467,7 @@ export async function collectTests(
   suite_glob?: string,
   test_glob?: string,
 ): Promise<Tests> {
-  const tests: Test[] = [];
+  const tests = new Tests(root_path, [], base_factorio);
   const suites = await fsp.readdir(root_path, { withFileTypes: true });
   for (const suite of suites.sort((a, b) => a.name.localeCompare(b.name))) {
     if (
@@ -450,24 +504,18 @@ export async function collectTests(
           `Invalid test specification ${specPath}: ${JSON.stringify(validate.errors)}`,
         );
       }
-      const test = new Test(
-        testPath,
-        entry.name,
-        suite.name,
-        spec,
-        base_factorio,
-      );
       const control = path.join(testPath, 'control.lua');
+      let control_lua: string | undefined;
       try {
-        if ((await fsp.stat(control)).isFile()) test.control_lua = control;
+        if ((await fsp.stat(control)).isFile()) control_lua = control;
         else throw new Error(`Not a file: ${control}`);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
-      tests.push(test);
+      await tests.add(testPath, entry.name, suite.name, spec, control_lua);
     }
   }
-  return new Tests(root_path, tests, base_factorio);
+  return tests;
 }
 
 export async function collectAndRunTests(
@@ -488,10 +536,6 @@ export async function collectAndRunTests(
     suite_glob,
     test_glob,
   );
-
-  if (!tests.tests.length) {
-    throw new Error(`No tests found in ${root_path} matching the filter`);
-  }
 
   // Run all collected tests.
   return tests.runAll(concurrency);

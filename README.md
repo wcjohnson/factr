@@ -65,8 +65,11 @@ When `control.lua` is present, FACTR runs it in a temporary mod and scenario.
 Otherwise specify exactly one of `scenario` (`"mod-name/scenario-glob"`) or
 `save` (a file glob relative to the test directory). Each matching scenario or
 save is run separately. Scenario globs require a mod folder; for ZIP mods,
-specify the exact scenario name. Scenario mods are enabled automatically; other
-mods can be enabled with `true` or a version string, or disabled with `false`.
+specify the exact scenario name. Scenario test results are named
+`<suite>/<test>/<scenarioMod>/<scenario>`, even for a single match. Save and
+`control.lua` test result names are unchanged. Scenario mods are enabled
+automatically; other mods can be enabled with `true` or a version string, or
+disabled with `false`.
 Built-in mods such as `base` are not explicitly enabled or disabled unless
 specified.
 Mods are sourced from the selected installation. `ticks` and `arg` map to
