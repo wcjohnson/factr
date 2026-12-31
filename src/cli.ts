@@ -1,8 +1,36 @@
 #!/usr/bin/env node
 
 import { Command } from "commander";
-import { availableParallelism } from "node:os";
-import { findFactorioBinaryPath } from "./factorio/find-factorio.ts";
+import type { Readable } from "node:stream";
+import tapArc from "tap-arc/src/tap-arc.js";
+import { factr } from "./index.ts";
+
+function specReporter(input: Readable): Promise<boolean> {
+  const reader = tapArc(input, process.stdout, {
+    color: Boolean(process.stdout.isTTY),
+    showDiff: true,
+    verbose: true,
+  });
+  return new Promise((resolve, reject) => {
+    let passed = false;
+    reader.once("done", ({ summary, plan, ok }: {
+      summary: { total: number };
+      plan?: { end: number };
+      ok: boolean;
+    }) => {
+      if (!plan || summary.total !== plan.end) {
+        reject(new Error("TAP reporter did not parse the expected test results"));
+      } else {
+        passed = ok;
+      }
+    });
+    reader.once("end", () => resolve(passed));
+    reader.once("error", reject);
+    input.once("error", reject);
+  });
+}
+
+const reporters = { spec: specReporter };
 
 const program = new Command()
   .name("factr")
@@ -35,33 +63,18 @@ if (options.help || process.argv.length === 2) {
 } else {
   const testsPath = options.testsPath;
   if (!testsPath) fail("--tests-path is required");
-  const filter = options.testsFilter?.split("/");
-  if (filter && (filter.length > 2 || filter.some((part) => !part))) {
-    fail("--tests-filter must be <suite-glob>[/<tests-glob>]");
-  }
   const jobs = options.jobs === "cores"
-    ? availableParallelism()
-    : Number(options.jobs);
-  if (
-    (options.jobs !== "cores" && !/^\d+$/.test(options.jobs)) ||
-    !Number.isSafeInteger(jobs) || jobs < 1
-  ) {
-    fail("--jobs must be a positive integer or 'cores'");
-  }
-  const factorioPath = options.factorioPath ?? await findFactorioBinaryPath();
-  if (!factorioPath) {
-    fail("Factorio executable not found; supply --factorio-path");
-  }
+    ? "cores"
+    : (/^\d+$/.test(options.jobs) ? Number(options.jobs) : NaN);
 
+  let output: Readable;
   try {
-    const { collectAndRunTests } = await import("./test.ts");
-    if (!(await collectAndRunTests(
-      factorioPath,
-      testsPath,
-      filter?.[0],
-      filter?.[1],
-      jobs,
-    ))) {
+    output = factr({ ...options, testsPath, jobs }).tap;
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+  try {
+    if (!(await reporters.spec(output))) {
       process.exitCode = 1;
     }
   } catch (error) {

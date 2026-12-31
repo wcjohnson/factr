@@ -4,53 +4,15 @@ import type { ConfigIniValue } from './factorio/config-ini.ts';
 import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { PassThrough } from 'node:stream';
 import { inspect } from 'node:util';
 import { Ajv, type ValidateFunction } from 'ajv';
-import tapArc from 'tap-arc/src/tap-arc.js';
-import {
-  createFactorioInstance,
-  createModdedFactorioInstance,
-  type FactorioInstanceModded,
-} from './factorio/factorio-instance.ts';
+import type { FactorioInstanceModded } from './factorio/factorio-instance.ts';
 import { Cleanroom } from './cleanroom.ts';
 import { builtin_mods } from './factorio/mod-list.ts';
 import schema from './test.schema.json' with { type: 'json' };
 
 const ajv = new Ajv({ allErrors: true });
 let validateSpec: ValidateFunction<TestSpec> | undefined;
-
-function specReporter() {
-  const input = new PassThrough();
-  const reader = tapArc(input, process.stdout, {
-    color: Boolean(process.stdout.isTTY),
-    showDiff: true,
-    verbose: true,
-  });
-  let parsedCount: number | undefined;
-  reader.once('done', ({ summary }: { summary: { total: number } }) => {
-    parsedCount = summary.total;
-  });
-  const finished = new Promise<{ ok: boolean }>((resolve, reject) => {
-    reader.once('end', resolve);
-    reader.once('error', reject);
-    input.once('error', reject);
-  });
-  return {
-    write(line: string) {
-      input.write(`${line}\n`);
-    },
-    async end(expectedCount: number, expectedSuccess: boolean) {
-      input.end();
-      const result = await finished;
-      if (parsedCount !== expectedCount || result.ok !== expectedSuccess) {
-        throw new Error('TAP reporter did not parse the expected test results');
-      }
-    },
-  };
-}
-
-const reporters = { spec: specReporter };
 
 function tapName(name: string): string {
   return name
@@ -395,10 +357,7 @@ export class Tests {
     }
   }
 
-  async runAll(
-    concurrency = 2,
-    format: keyof typeof reporters = 'spec',
-  ): Promise<boolean> {
+  async *runAll(concurrency = 2): AsyncGenerator<string> {
     if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
       throw new Error('Concurrency must be a positive integer');
     }
@@ -418,46 +377,39 @@ export class Tests {
       throw new Error(`No tests found in ${this.path} matching the filter`);
     }
 
-    const reporter = reporters[format]();
-    reporter.write('TAP version 13');
-    let failed = false;
+    yield 'TAP version 13\n';
     let next = 0;
     let completed = 0;
-    async function worker() {
-      while (next < tasks.length) {
-        const task = tasks[next++]!;
-        let error: unknown;
-        let passed = true;
-        try {
-          await task.run();
-        } catch (cause) {
-          passed = false;
-          error = cause;
-          failed = true;
-        }
-        reporter.write(
-          `${passed ? 'ok' : 'not ok'} ${++completed} - ${tapName(task.name)}`,
-        );
-        if (!passed) {
-          reporter.write('  ---');
-          reporter.write('  operator: fail');
-          reporter.write(
-            `  stack: ${JSON.stringify(inspect(error, { depth: 6 }))}`,
-          );
-          reporter.write('  ...');
-        }
-        reporter.write('# tests completed');
+    async function run(index: number) {
+      const task = tasks[index]!;
+      try {
+        await task.run();
+        return { index, name: task.name, passed: true, error: undefined };
+      } catch (error) {
+        return { index, name: task.name, passed: false, error };
       }
     }
-
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, tasks.length) }, () =>
-        worker(),
-      ),
-    );
-    reporter.write(`1..${tasks.length}`);
-    await reporter.end(tasks.length, !failed);
-    return !failed;
+    const running = new Map<number, ReturnType<typeof run>>();
+    const start = () => {
+      const index = next++;
+      running.set(index, run(index));
+    };
+    try {
+      while (next < Math.min(concurrency, tasks.length)) start();
+      while (running.size) {
+        const result = await Promise.race(running.values());
+        running.delete(result.index);
+        if (next < tasks.length) start();
+        let output = `${result.passed ? 'ok' : 'not ok'} ${++completed} - ${tapName(result.name)}\n`;
+        if (!result.passed) {
+          output += `  ---\n  operator: fail\n  stack: ${JSON.stringify(inspect(result.error, { depth: 6 }))}\n  ...\n`;
+        }
+        yield `${output}# tests completed\n`;
+      }
+      yield `1..${tasks.length}\n`;
+    } finally {
+      await Promise.all(running.values());
+    }
   }
 }
 
@@ -516,27 +468,4 @@ export async function collectTests(
     }
   }
   return tests;
-}
-
-export async function collectAndRunTests(
-  binary_path: string,
-  root_path: string,
-  suite_glob?: string,
-  test_glob?: string,
-  concurrency = 2,
-) {
-  // Load the base Factorio instance.
-  const f = await createFactorioInstance(binary_path, true);
-  const base_factorio = await createModdedFactorioInstance(f, false);
-
-  // Assemble the tests to run.
-  const tests = await collectTests(
-    base_factorio,
-    root_path,
-    suite_glob,
-    test_glob,
-  );
-
-  // Run all collected tests.
-  return tests.runAll(concurrency);
 }

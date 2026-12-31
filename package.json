@@ -3,6 +3,14 @@
   "version": "0.2.0",
   "description": "A CLI for running unit tests using Factorio's headless testing modes.",
   "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
   "bin": {
     "factr": "dist/cli.js"
   },

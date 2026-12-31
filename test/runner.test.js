@@ -3,9 +3,12 @@ import { spawnSync } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Ajv } from "ajv";
+import { factr } from "factorio-factr";
 import { FactorioInstance, createFactorioInstance } from "../dist/factorio/factorio-instance.js";
 import { Cleanroom } from "../dist/cleanroom.js";
 import { ModsDir } from "../dist/factorio/mods-dir.js";
@@ -29,6 +32,21 @@ async function testFolder(root, suite, name, spec, control) {
   await writeFile(join(directory, "test.json"), JSON.stringify(spec));
   if (control !== undefined) await writeFile(join(directory, "control.lua"), control);
   return directory;
+}
+
+async function factorioInstall(root) {
+  const install = join(root, "install");
+  const binary = join(install, "bin", "x64", "factorio.exe");
+  const config = join(install, "config");
+  await mkdir(join(install, "bin", "x64"), { recursive: true });
+  await mkdir(config);
+  await writeFile(binary, "");
+  await writeFile(join(install, "config-path.cfg"),
+    `config-path=${JSON.stringify(config.replaceAll("\\", "/"))}\n`);
+  const dataPath = root.replaceAll("\\", "/");
+  await writeFile(join(config, "config.ini"),
+    `[path]\nread-data=${dataPath}\nwrite-data=${dataPath}\n`);
+  return binary;
 }
 
 test("compiles the test.json schema only on first use", async (t) => {
@@ -240,17 +258,7 @@ test("CLI runs tests in-process with a shared concurrency limit", async (t) => {
   await writeFile(join(mod, "info.json"), '{"name":"example","version":"1.0.0"}');
   await testFolder(testsRoot, "scenario-suite", "scenarios", { scenario: "example/*" });
 
-  const install = join(root, "install");
-  const binary = join(install, "bin", "x64", "factorio.exe");
-  const config = join(install, "config");
-  await mkdir(join(install, "bin", "x64"), { recursive: true });
-  await mkdir(config);
-  await writeFile(binary, "");
-  await writeFile(join(install, "config-path.cfg"),
-    `config-path=${JSON.stringify(config.replaceAll("\\", "/"))}\n`);
-  const dataPath = root.replaceAll("\\", "/");
-  await writeFile(join(config, "config.ini"),
-    `[path]\nread-data=${dataPath}\nwrite-data=${dataPath}\n`);
+  const binary = await factorioInstall(root);
 
   const preload = join(root, "mock-factorio.mjs");
   await writeFile(preload, `
@@ -314,31 +322,118 @@ FactorioInstance.prototype.run = async function (args) {
   }
 });
 
-test("reports failures and safely formats names across repeated runs", () => {
-  const moduleUrl = new URL("../dist/test.js", import.meta.url).href;
-  const script = `
-    import { Tests } from ${JSON.stringify(moduleUrl)};
-    const tests = new Tests('', [
-      { suite: 'suite', name: 'literal # TODO hidden\\nBail out! not ok 99 - injected',
-        run: async () => {} },
-      { suite: 'suite', name: 'execution failure',
-        run: async () => { throw new Error('mock error\\nBail out! injected'); } },
-    ], {});
-    await tests.add('', 'discovery failure', 'suite', {});
-    for (let i = 0; i < 2; i++) console.log('RESULT:', await tests.runAll(2));
-  `;
-  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
-    encoding: "utf8", timeout: 15000,
+test("reports failures and safely formats names across repeated TAP runs", async () => {
+  const tests = new Tests("", [
+    { name: "literal # TODO hidden\nBail out! not ok 99 - injected", run: async () => {} },
+    { name: "execution failure", run: async () => { throw new Error("mock error\nBail out! injected"); } },
+  ], {});
+  await tests.add("", "discovery failure", "suite", {});
+  for (let i = 0; i < 2; i++) {
+    const tap = await text(Readable.from(tests.runAll(2)));
+    assert.match(tap, /^TAP version 13\n/);
+    assert.match(tap, /\n1\.\.3\n$/);
+    assert.equal((tap.match(/^ok /gm) ?? []).length, 1);
+    assert.equal((tap.match(/^not ok /gm) ?? []).length, 2);
+    assert.match(tap, /literal \\# TODO hidden\\nBail out\\! not ok 99 - injected/);
+    assert.match(tap, /mock error/);
+    assert.match(tap, /Specify exactly one of scenario or save/);
+  }
+});
+
+test("API streams results before the remaining Factorio runs complete", { timeout: 5000 }, async (t) => {
+  const { root } = await fixture(t);
+  const binary = await factorioInstall(root);
+  const testsRoot = join(root, "tests");
+  await testFolder(testsRoot, "smoke", "fast", { arg: "fast" }, "");
+  await testFolder(testsRoot, "smoke", "slow", { arg: "slow" }, "");
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  let slowFinished = false;
+  t.mock.method(FactorioInstance.prototype, "run", async (args) => {
+    if (args[args.indexOf("--test-arg") + 1] === "slow") {
+      await gate;
+      slowFinished = true;
+    }
   });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal((result.stdout.match(/RESULT: false/g) ?? []).length, 2);
-  assert.equal((result.stdout.match(/total:\s+3/g) ?? []).length, 2);
-  assert.equal((result.stdout.match(/passing:\s+1/g) ?? []).length, 2);
-  assert.equal((result.stdout.match(/failing:\s+2/g) ?? []).length, 2);
-  assert.match(result.stdout, /literal \\# TODO hidden\\nBail out\\! not ok 99 - injected/);
-  assert.match(result.stdout, /mock error/);
-  assert.match(result.stdout, /Specify exactly one of scenario or save/);
+  const { tap: stream } = factr({ testsPath: testsRoot, factorioPath: binary, testsFilter: "sm*/?*", jobs: 2 });
+  assert.ok(stream instanceof Readable);
+  assert.equal(stream.readableObjectMode, false);
+  let tap = "";
+  try {
+    for await (const chunk of stream) {
+      tap += chunk.toString();
+      if (tap.includes("smoke / fast")) {
+        assert.equal(slowFinished, false);
+        release();
+        break;
+      }
+    }
+  } finally {
+    release();
+  }
+  assert.match(tap, /^TAP version 13\n/);
+  assert.match(tap, /ok 1 - smoke \/ fast/);
+});
+
+test("API runs are independent and do not write to the terminal or set exit status", async (t) => {
+  const { root } = await fixture(t);
+  const binary = await factorioInstall(root);
+  const testsRoot = join(root, "tests");
+  await testFolder(testsRoot, "smoke", "pass", {}, "");
+  await testFolder(testsRoot, "smoke", "fail", { arg: "fail" }, "");
+  await testFolder(testsRoot, "other", "ignored", {}, "");
+  let launches = 0;
+  t.mock.method(FactorioInstance.prototype, "run", async (args) => {
+    launches++;
+    if (args[args.indexOf("--test-arg") + 1] === "fail") throw new Error("Factorio failed");
+  });
+  const exitCode = process.exitCode;
+  const stdout = t.mock.method(process.stdout, "write", () => true);
+  const stderr = t.mock.method(process.stderr, "write", () => true);
+  let outputs;
+  try {
+    outputs = await Promise.all([1, 2].map(() => text(factr({
+      testsPath: testsRoot, factorioPath: binary, testsFilter: "smoke", jobs: 1,
+    }).tap)));
+  } finally {
+    stdout.mock.restore();
+    stderr.mock.restore();
+  }
+  assert.equal(stdout.mock.calls.length, 0);
+  assert.equal(stderr.mock.calls.length, 0);
+  assert.equal(process.exitCode, exitCode);
+  assert.equal(launches, 4);
+  for (const tap of outputs) {
+    assert.match(tap, /^TAP version 13\n/);
+    assert.match(tap, /^not ok 1 - smoke \/ fail$/m);
+    assert.match(tap, /^ok 2 - smoke \/ pass$/m);
+    assert.match(tap, /Factorio failed/);
+    assert.match(tap, /\n1\.\.2\n$/);
+    assert.doesNotMatch(tap, /ignored|\u001b|total:/);
+  }
+});
+
+test("API rejects invalid options and exposes runner failures as stream errors", async (t) => {
+  assert.throws(() => factr({}), /--tests-path is required/);
+  assert.throws(() => factr({ testsPath: "tests", testsFilter: "suite/" }), /--tests-filter must be/);
+  for (const jobs of [0, -1, 1.5, NaN, Infinity, "2", "many"]) {
+    assert.throws(() => factr({ testsPath: "tests", jobs }), /--jobs must be/);
+  }
+  const { root } = await fixture(t);
+  const binary = await factorioInstall(root);
+  await assert.rejects(text(factr({
+    testsPath: join(root, "missing"), factorioPath: binary,
+  }).tap), { code: "ENOENT" });
+  const testsRoot = join(root, "tests");
+  await mkdir(testsRoot);
+  await assert.rejects(text(factr({
+    testsPath: testsRoot, factorioPath: binary,
+  }).tap), /No tests found/);
+  await testFolder(testsRoot, "suite", "invalid", { ticks: "many" });
+  await assert.rejects(text(factr({
+    testsPath: testsRoot, factorioPath: binary,
+  }).tap), /Invalid test specification/);
 });
 
 test("CLI runs real Factorio and reports pass, failure and filters", {
@@ -378,6 +473,13 @@ test("CLI runs real Factorio and reports pass, failure and filters", {
   assert.ifError(missing.error);
   assert.equal(missing.status, 1, missing.stdout + missing.stderr);
   assert.match(missing.stdout + missing.stderr, /No tests found/);
+
+  const tap = await text(factr({
+    testsPath: testsRoot, factorioPath: process.env.FACTR_INTEGRATION_FACTORIO,
+  }).tap);
+  assert.match(tap, /^ok \d+ - smoke \/ pass$/m);
+  assert.match(tap, /^not ok \d+ - smoke \/ fail$/m);
+  assert.match(tap, /\n1\.\.2\n$/);
 
   const dev = spawnSync(process.execPath, [
     fileURLToPath(new URL("../src/cli.ts", import.meta.url)),
