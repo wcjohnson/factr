@@ -1,0 +1,91 @@
+{
+  "title": "Factorio test.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "scenario": { "type": "string", "minLength": 1 },
+    "save": { "type": "string", "minLength": 1 },
+    "ticks": { "type": "integer", "minimum": 0 },
+    "arg": { "type": "string" },
+    "mods": {
+      "type": "object",
+      "additionalProperties": {
+        "anyOf": [{ "type": "boolean" }, { "type": "string", "minLength": 1 }]
+      }
+    },
+    "settings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["scope", "name", "value"],
+        "additionalProperties": false,
+        "properties": {
+          "scope": { "enum": ["startup", "runtime-global", "runtime-per-user"] },
+          "name": { "type": "string", "minLength": 1 },
+          "value": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["type"],
+                "properties": { "type": { "const": "none" } },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["type", "value"],
+                "properties": { "type": { "const": "string" }, "value": { "type": "string" } },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["type", "value"],
+                "properties": { "type": { "const": "number" }, "value": { "type": "number" } },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["type", "value"],
+                "properties": { "type": { "const": "int" }, "value": { "type": "string", "pattern": "^-?[0-9]+$" } },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["type", "value"],
+                "properties": { "type": { "const": "bool" }, "value": { "type": "boolean" } },
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "required": ["type", "value"],
+                "properties": {
+                  "type": { "const": "color" },
+                  "value": {
+                    "type": "object",
+                    "required": ["r", "g", "b", "a"],
+                    "properties": {
+                      "r": { "type": "number" },
+                      "g": { "type": "number" },
+                      "b": { "type": "number" },
+                      "a": { "type": "number" }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    "configIni": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "anyOf": [{ "type": "string" }, { "type": "boolean" }, { "type": "null" }]
+        }
+      }
+    }
+  }
+}

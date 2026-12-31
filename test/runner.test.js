@@ -1,0 +1,393 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { availableParallelism, tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { Ajv } from "ajv";
+import { FactorioInstance, createFactorioInstance } from "../dist/factorio/factorio-instance.js";
+import { Cleanroom } from "../dist/cleanroom.js";
+import { ModsDir } from "../dist/factorio/mods-dir.js";
+import { ModSettings } from "../dist/factorio/mod-settings.js";
+import { Test, collectTests } from "../dist/test.js";
+
+async function fixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "factr-runner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mods = join(root, "base-mods");
+  await mkdir(mods);
+  return {
+    root,
+    base: { binary_path: process.execPath, read_data_path: root, mods_dir: new ModsDir(mods) },
+  };
+}
+
+async function testFolder(root, suite, name, spec, control) {
+  const directory = join(root, suite, name);
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "test.json"), JSON.stringify(spec));
+  if (control !== undefined) await writeFile(join(directory, "control.lua"), control);
+  return directory;
+}
+
+test("compiles the test.json schema only on first use", async (t) => {
+  const compile = t.mock.method(Ajv.prototype, "compile");
+  const count = () => compile.mock.calls.filter(
+    (call) => call.arguments[0]?.title === "Factorio test.json",
+  ).length;
+  const module = await import("../dist/test.js?lazy-compile");
+  assert.equal(count(), 0);
+  const { root, base } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  await testFolder(testsRoot, "suite", "first", {});
+  await testFolder(testsRoot, "suite", "second", {});
+  await module.collectTests(base, testsRoot);
+  await module.collectTests(base, testsRoot);
+  assert.equal(count(), 1);
+});
+
+test("collects and filters suites and test folders by glob", async (t) => {
+  const { root, base } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  await testFolder(testsRoot, "smoke-one", "alpha", { save: "*.zip" });
+  await testFolder(testsRoot, "smoke-one", "beta", { scenario: "base/foo" });
+  await testFolder(testsRoot, "other", "alpha", {});
+  await mkdir(join(testsRoot, "smoke-one", "not-a-test"));
+
+  const collected = await collectTests(base, testsRoot, "smoke-*", "a*");
+  assert.deepEqual(collected.tests.map(({ suite, name }) => [suite, name]), [["smoke-one", "alpha"]]);
+  assert.deepEqual((await collectTests(base, testsRoot, "other")).tests.map((item) => item.name), ["alpha"]);
+});
+
+test("rejects malformed specifications with their path", async (t) => {
+  const { root, base } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  const folder = await testFolder(testsRoot, "suite", "invalid", { ticks: "many" });
+  await assert.rejects(collectTests(base, testsRoot), /Invalid test specification.*test\.json/);
+  await writeFile(join(folder, "test.json"), "{");
+  await assert.rejects(collectTests(base, testsRoot), /Invalid JSON.*test\.json/);
+});
+
+test("validates nested test settings from the extracted schema", async (t) => {
+  const { root, base } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  const folder = await testFolder(testsRoot, "suite", "settings", {
+    settings: [
+      { scope: "startup", name: "color", value: { type: "color", value: { r: 0, g: 0, b: 0, a: 1 } } },
+      { scope: "runtime-global", name: "unset", value: { type: "none" } },
+    ],
+  });
+  assert.equal((await collectTests(base, testsRoot)).tests.length, 1);
+  await writeFile(join(folder, "test.json"), JSON.stringify({
+    settings: [{ scope: "startup", name: "bad", value: { type: "int", value: "invalid" } }],
+  }));
+  await assert.rejects(collectTests(base, testsRoot), /Invalid test specification/);
+});
+
+test("runs each matching save with isolated config, mods, settings and arguments", async (t) => {
+  const { root, base } = await fixture(t);
+  const source = join(base.mods_dir.path, "example");
+  await mkdir(source);
+  await writeFile(join(source, "info.json"), '{"name":"example","version":"1.0.0"}');
+  const folder = await testFolder(root, "suite", "saves", {});
+  await writeFile(join(folder, "a.zip"), "");
+  await writeFile(join(folder, "b.zip"), "");
+  await writeFile(join(folder, "ignore.txt"), "");
+  const snapshots = [];
+  t.mock.method(FactorioInstance.prototype, "run", async function (args) {
+    const modDir = args[args.indexOf("--mod-directory") + 1];
+    const list = JSON.parse(await readFile(join(modDir, "mod-list.json"), "utf8"));
+    const settings = new ModSettings(join(modDir, "mod-settings.dat"));
+    assert.equal(await settings.load(), true);
+    snapshots.push({
+      args, modDir, list,
+      config: await readFile(this.config_ini.path, "utf8"),
+      setting: settings.get("startup", "test-setting"),
+      linked: (await lstat(join(modDir, "example"))).isSymbolicLink(),
+    });
+  });
+  const item = new Test(folder, "saves", "suite", {
+    save: "*.zip", ticks: 42, arg: "", mods: { example: true, quality: false, base: false },
+    settings: [{ scope: "startup", name: "test-setting", value: { type: "int", value: "12" } }],
+    configIni: { general: { locale: "en" } },
+  }, base);
+
+  const targets = await item.targets();
+  await assert.rejects(item.run(), /A resolved test target is required/);
+  assert.equal(snapshots.length, 0);
+  await item.run(targets[0]);
+  assert.equal(snapshots.length, 1);
+  await item.run(targets[1]);
+
+  assert.equal(snapshots.length, 2);
+  assert.notEqual(snapshots[0].modDir, snapshots[1].modDir);
+  for (const [index, snapshot] of snapshots.entries()) {
+    assert.deepEqual(snapshot.args.slice(0, 6), [
+      "--test-save", join(folder, `${index === 0 ? "a" : "b"}.zip`),
+      "--test-ticks", "42", "--test-arg", "",
+    ]);
+    assert.ok(snapshot.list.mods.some((mod) => mod.name === "example" && mod.enabled));
+    assert.ok(snapshot.list.mods.some((mod) => mod.name === "quality" && !mod.enabled));
+    assert.ok(snapshot.list.mods.some((mod) => mod.name === "base" && !mod.enabled));
+    assert.equal(snapshot.list.mods.some((mod) => mod.name === "space-age"), false);
+    assert.equal(snapshot.linked, true);
+    assert.deepEqual(snapshot.setting, { type: "int", value: 12n });
+    assert.match(snapshot.config, /locale=en/);
+    await assert.rejects(lstat(snapshot.modDir), { code: "ENOENT" });
+  }
+  assert.equal(await readFile(join(source, "info.json"), "utf8"), '{"name":"example","version":"1.0.0"}');
+});
+
+test("expands scenarios in folder mods", async (t) => {
+  const { root, base } = await fixture(t);
+  const folderMod = join(base.mods_dir.path, "example");
+  await mkdir(join(folderMod, "scenarios", "alpha"), { recursive: true });
+  await mkdir(join(folderMod, "scenarios", "beta"), { recursive: true });
+  const folder = new Test(root, "test", "suite", { scenario: "example/a*" }, base);
+  assert.deepEqual((await folder.targets()).map((target) => target.value), ["example/alpha"]);
+});
+
+test("rejects scenario globs in ZIP mods but runs exact scenario names", async (t) => {
+  const { root, base } = await fixture(t);
+  await writeFile(join(base.mods_dir.path, "zipmod_1.0.0.zip"), "zip");
+  for (const pattern of ["*", "a?pha", "[ab]eta", "{alpha,beta}", "@(alpha|beta)"]) {
+    const item = new Test(root, "test", "suite", { scenario: `zipmod/${pattern}` }, base);
+    await assert.rejects(item.targets(), /Scenario globs are not supported for ZIP mods/);
+  }
+  const item = new Test(root, "test", "suite", { scenario: "zipmod/alpha" }, base);
+  let args;
+  t.mock.method(FactorioInstance.prototype, "run", async function (given) {
+    args = given;
+    const mods = given[given.indexOf("--mod-directory") + 1];
+    assert.equal(await readFile(join(mods, "zipmod_1.0.0.zip"), "utf8"), "zip");
+  });
+  const [target] = await item.targets();
+  await item.run(target);
+  assert.deepEqual(args.slice(0, 2), ["--test-scenario", "zipmod/alpha"]);
+});
+
+test("control.lua overrides scenario and save and cleanroom is removed on failure", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "control", {}, "script.finish_test(true)");
+  const item = new Test(folder, "control", "suite", { save: "missing", scenario: "missing/*" }, base);
+  item.control_lua = join(folder, "control.lua");
+  let modDir;
+  t.mock.method(FactorioInstance.prototype, "run", async function (args) {
+    modDir = args[args.indexOf("--mod-directory") + 1];
+    const scenario = args[args.indexOf("--test-scenario") + 1];
+    const mod = scenario.split("/")[0];
+    assert.equal(await readFile(join(modDir, mod, "scenarios", "test", "control.lua"), "utf8"), "script.finish_test(true)");
+    throw new Error("Factorio failed");
+  });
+  const [target] = await item.targets();
+  await assert.rejects(item.run(target), /Factorio failed/);
+  await assert.rejects(lstat(modDir), { code: "ENOENT" });
+});
+
+test("reports both execution and teardown failures", async (t) => {
+  const { root, base } = await fixture(t);
+  const item = new Test(root, "failure", "suite", {}, base);
+  item.control_lua = join(root, "control.lua");
+  await writeFile(item.control_lua, "");
+  const teardown = Cleanroom.prototype.teardown;
+  t.mock.method(Cleanroom.prototype, "teardown", async function () {
+    await teardown.call(this);
+    throw new Error("teardown failed");
+  });
+  t.mock.method(FactorioInstance.prototype, "run", async () => {
+    throw new Error("execution failed");
+  });
+  const [target] = await item.targets();
+  await assert.rejects(item.run(target), (error) => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map((cause) => cause.message), ["execution failed", "teardown failed"]);
+    return true;
+  });
+});
+
+test("CLI runs tests in-process with a shared concurrency limit", async (t) => {
+  const { root } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  await testFolder(testsRoot, "first-suite", "failure", { arg: "fail" }, "");
+  await testFolder(testsRoot, "second-suite", "passing", {}, "");
+  const saves = await testFolder(testsRoot, "second-suite", "saves", { save: "*.zip" });
+  await writeFile(join(saves, "a.zip"), "");
+  await writeFile(join(saves, "b.zip"), "");
+
+  const install = join(root, "install");
+  const binary = join(install, "bin", "x64", "factorio.exe");
+  const config = join(install, "config");
+  await mkdir(join(install, "bin", "x64"), { recursive: true });
+  await mkdir(config);
+  await writeFile(binary, "");
+  await writeFile(join(install, "config-path.cfg"),
+    `config-path=${JSON.stringify(config.replaceAll("\\", "/"))}\n`);
+  const dataPath = root.replaceAll("\\", "/");
+  await writeFile(join(config, "config.ini"),
+    `[path]\nread-data=${dataPath}\nwrite-data=${dataPath}\n`);
+
+  const preload = join(root, "mock-factorio.mjs");
+  await writeFile(preload, `
+import { writeFileSync } from 'node:fs';
+import { FactorioInstance } from ${JSON.stringify(new URL("../dist/factorio/factorio-instance.js", import.meta.url).href)};
+let active = 0, maximum = 0, completed = 0;
+let release;
+const gate = new Promise((resolve) => { release = resolve; });
+process.on('exit', () => writeFileSync(process.env.FACTR_MOCK_LOG, JSON.stringify({
+  pid: process.pid, maximum, completed,
+})));
+FactorioInstance.prototype.run = async function (args) {
+  active++;
+  maximum = Math.max(maximum, active);
+  if (active >= Number(process.env.FACTR_EXPECTED_PEAK)) release();
+  try {
+    await Promise.race([
+      gate,
+      new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('Tests did not overlap')), 3000);
+        timer.unref();
+      }),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    if (args[args.indexOf('--test-arg') + 1] === 'fail') throw new Error('mock Factorio failure');
+  } finally {
+    active--;
+    completed++;
+  }
+};
+`);
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const log = join(root, "mock-log.json");
+  for (const [option, expected] of [
+    [[], 2],
+    [["--jobs", "1"], 1],
+    [["--jobs", "3"], 3],
+    [["--jobs", "cores"], Math.min(availableParallelism(), 4)],
+  ]) {
+    const result = spawnSync(process.execPath, [
+      "--import", pathToFileURL(preload).href, cli, "--factorio-path", binary, "--tests-path", testsRoot, ...option,
+    ], {
+      encoding: "utf8", timeout: 15000,
+      env: { ...process.env, FACTR_MOCK_LOG: log, FACTR_EXPECTED_PEAK: String(expected) },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /mock Factorio failure/, result.stderr);
+    assert.match(result.stdout, /total:\s+4/);
+    assert.match(result.stdout, /passing:\s+3/);
+    assert.match(result.stdout, /failing:\s+1/);
+    const record = JSON.parse(await readFile(log, "utf8"));
+    assert.equal(record.pid, result.pid, "Factorio launches must originate in the CLI process");
+    assert.equal(record.maximum, expected);
+    assert.equal(record.completed, 4);
+  }
+});
+
+test("reports failures and safely formats names across repeated runs", () => {
+  const moduleUrl = new URL("../dist/test.js", import.meta.url).href;
+  const script = `
+    import { Tests } from ${JSON.stringify(moduleUrl)};
+    const target = { option: '--test-scenario', value: 'sample' };
+    const tests = new Tests('', [
+      { suite: 'suite', name: 'literal # TODO hidden\\nBail out! not ok 99 - injected',
+        targets: async () => [target], run: async () => {} },
+      { suite: 'suite', name: 'execution failure',
+        targets: async () => [target], run: async () => { throw new Error('mock error\\nBail out! injected'); } },
+      { suite: 'suite', name: 'discovery failure',
+        targets: async () => { throw new Error('target expansion failed'); } },
+    ], {});
+    for (let i = 0; i < 2; i++) console.log('RESULT:', await tests.runAll(2));
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
+    encoding: "utf8", timeout: 15000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal((result.stdout.match(/RESULT: false/g) ?? []).length, 2);
+  assert.equal((result.stdout.match(/total:\s+3/g) ?? []).length, 2);
+  assert.equal((result.stdout.match(/passing:\s+1/g) ?? []).length, 2);
+  assert.equal((result.stdout.match(/failing:\s+2/g) ?? []).length, 2);
+  assert.match(result.stdout, /literal \\# TODO hidden\\nBail out\\! not ok 99 - injected/);
+  assert.match(result.stdout, /mock error/);
+  assert.match(result.stdout, /target expansion failed/);
+});
+
+test("CLI runs real Factorio and reports pass, failure and filters", {
+  skip: !process.env.FACTR_INTEGRATION_FACTORIO,
+  timeout: 120000,
+}, async (t) => {
+  const { root } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  await testFolder(testsRoot, "smoke", "pass", { ticks: 120, arg: "expected" },
+    "script.on_event(defines.events.on_tick, function() script.finish_test(script.test_arg == 'expected') end)");
+  await testFolder(testsRoot, "smoke", "fail", { ticks: 120 },
+    "script.on_event(defines.events.on_tick, function() script.finish_test(false) end)");
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const run = (filter, detect = false) => spawnSync(process.execPath, [
+    cli, ...(detect ? [] : ["--factorio-path", process.env.FACTR_INTEGRATION_FACTORIO]),
+    "--tests-path", testsRoot, "--tests-filter", filter,
+  ], { encoding: "utf8", timeout: 55000 });
+
+  const passing = run("sm*/p*");
+  assert.ifError(passing.error);
+  assert.equal(passing.status, 0, passing.stdout + passing.stderr);
+  assert.match(passing.stdout, /pass/);
+  assert.match(passing.stdout, /total:\s+1/);
+
+  const both = run("smoke");
+  assert.ifError(both.error);
+  assert.equal(both.status, 1, both.stdout + both.stderr);
+  assert.match(both.stdout, /pass/);
+  assert.match(both.stdout, /fail/);
+
+  const detected = run("smoke/pass", true);
+  assert.ifError(detected.error);
+  assert.equal(detected.status, 0, detected.stdout + detected.stderr);
+  assert.match(detected.stdout, /total:\s+1/);
+
+  const missing = run("smoke/missing");
+  assert.ifError(missing.error);
+  assert.equal(missing.status, 1, missing.stdout + missing.stderr);
+  assert.match(missing.stdout + missing.stderr, /No tests found/);
+
+  const dev = spawnSync(process.execPath, [
+    fileURLToPath(new URL("../src/cli.ts", import.meta.url)),
+    "--factorio-path", process.env.FACTR_INTEGRATION_FACTORIO,
+    "--tests-path", testsRoot, "--tests-filter", "smoke/pass",
+  ], { encoding: "utf8", timeout: 55000 });
+  assert.ifError(dev.error);
+  assert.equal(dev.status, 0, dev.stdout + dev.stderr);
+  assert.match(dev.stdout, /total:\s+1/);
+});
+
+test("real Factorio runs a mod scenario and a generated save", {
+  skip: !process.env.FACTR_INTEGRATION_FACTORIO,
+  timeout: 120000,
+}, async (t) => {
+  const { root, base } = await fixture(t);
+  const factorio = await createFactorioInstance(process.env.FACTR_INTEGRATION_FACTORIO, true);
+  base.binary_path = factorio.binary_path;
+  base.read_data_path = factorio.read_data_path;
+  const source = join(base.mods_dir.path, "example");
+  await mkdir(join(source, "scenarios", "sample"), { recursive: true });
+  await writeFile(join(source, "info.json"), JSON.stringify({
+    name: "example", version: "1.0.0", factorio_version: "2.1", title: "example", author: "test",
+  }));
+  await writeFile(join(source, "scenarios", "sample", "control.lua"),
+    "script.on_event(defines.events.on_tick, function() script.finish_test(true) end)");
+  const scenario = new Test(root, "scenario", "suite", { scenario: "example/s*", ticks: 120 }, base);
+  const [scenarioTarget] = await scenario.targets();
+  await scenario.run(scenarioTarget);
+  const cleanroom = new Cleanroom(base);
+  try {
+    await cleanroom.setup();
+    await cleanroom.factorio.mod_list.save();
+    await cleanroom.factorio.run(["--create", join(root, "sample.zip")]);
+  } finally {
+    await cleanroom.teardown();
+  }
+  const save = new Test(root, "save", "suite", { save: "*.zip", ticks: 2 }, base);
+  const [saveTarget] = await save.targets();
+  await save.run(saveTarget);
+});

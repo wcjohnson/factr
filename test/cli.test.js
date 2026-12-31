@@ -23,6 +23,11 @@ for (const [args, error] of [
   [["unexpected"], /too many arguments/],
   [["--help", "--unknown"], /unknown option '--unknown'/],
   [["unexpected", "-h"], /too many arguments/],
+  [["--factorio-path", "factorio"], /--tests-path is required/],
+  [["--tests-path", "tests", "--tests-filter", "suite/"], /--tests-filter must be/],
+  [["--tests-path", "tests", "--jobs", "0"], /--jobs must be/],
+  [["--tests-path", "tests", "--jobs", "1.5"], /--jobs must be/],
+  [["--tests-path", "tests", "--jobs", "many"], /--jobs must be/],
 ]) {
   test(`rejects unsupported arguments for ${JSON.stringify(args)}`, () => {
     const result = spawnSync(process.execPath, [cli, ...args], {

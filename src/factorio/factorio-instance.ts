@@ -4,13 +4,13 @@ import * as path from 'path';
 import * as os from 'os';
 import * as ini from 'ini';
 import * as fsp from 'node:fs/promises';
-import { ConfigIni } from './config-ini.js';
+import { ConfigIni } from './config-ini.ts';
 import {
   replacePathCookies,
   getDefaultConfigPath,
-} from './util/system-paths.js';
-import { ModSettings } from './mod-settings.js';
-import { ModsDir } from './mods-dir.js';
+} from './util/system-paths.ts';
+import { ModSettings } from './mod-settings.ts';
+import { ModsDir } from './mods-dir.ts';
 
 export class FactorioInstance {
   readonly binary_path: string;
@@ -85,7 +85,7 @@ export class FactorioInstance {
 
   /** Run Factorio. The result is an `execa` execution result */
   public async run(args: string[] = []) {
-    return execa(this.binary_path, args, {
+    return execa(this.binary_path, ['--config', this.config_ini.path, ...args], {
       env: { ...process.env, SteamAppId: '427520' },
     });
   }
@@ -139,13 +139,13 @@ export async function createModdedFactorioInstance(
 ): Promise<FactorioInstanceModded> {
   const mods_path = override_mods_path ?? base_instance.getModsPath();
 
-  const mod_list = new ModList(path.resolve(mods_path, './mod-list.json'));
+  const mod_list = new ModList(mods_path);
   const list_loaded = await mod_list.load();
   if (fail_on_missing_files && !list_loaded) {
     throw new Error(`Mod list not found at ${mods_path}`);
   }
 
-  const mod_settings = new ModSettings(mods_path);
+  const mod_settings = new ModSettings(path.resolve(mods_path, 'mod-settings.dat'));
   const settings_loaded = await mod_settings.load();
   if (fail_on_missing_files && !settings_loaded) {
     throw new Error(`Mod settings not found at ${mods_path}`);

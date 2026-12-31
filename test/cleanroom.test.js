@@ -7,7 +7,7 @@ import { Cleanroom } from "../dist/cleanroom.js";
 import { ConfigIni } from "../dist/factorio/config-ini.js";
 
 async function setupCleanroom(t) {
-  const cleanroom = new Cleanroom(undefined);
+  const cleanroom = new Cleanroom({ binary_path: process.execPath, read_data_path: tmpdir() });
   let directory;
   const save = ConfigIni.prototype.save;
   t.mock.method(ConfigIni.prototype, "save", async function () {
@@ -22,6 +22,14 @@ async function setupCleanroom(t) {
   }
   return { cleanroom, directory };
 }
+
+test("setup leaves built-in mods unspecified until explicitly enabled", async (t) => {
+  const { cleanroom } = await setupCleanroom(t);
+  assert.deepEqual(cleanroom.factorio.mod_list.mods, []);
+
+  await cleanroom.installMod("base");
+  assert.deepEqual(cleanroom.factorio.mod_list.mods, [{ name: "base", enabled: true }]);
+});
 
 test("teardown removes the cleanroom without following directory links", async (t) => {
   const external = await mkdtemp(join(tmpdir(), "factr-external-"));

@@ -3,7 +3,6 @@ import {
   createModdedFactorioInstance,
   type FactorioInstanceModded,
 } from './factorio/factorio-instance.ts';
-import { ModsDir } from './factorio/mods-dir.js';
 import * as fsp from 'node:fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -33,22 +32,30 @@ export class Cleanroom {
 
     // Create subdirs
     const mods_dir_path = path.join(tmpdir, 'mods');
-    const p1 = fsp.mkdir(mods_dir_path, { recursive: true });
+    await fsp.mkdir(mods_dir_path, { recursive: true });
     const out_dir_path = path.join(tmpdir, 'out');
-    const p2 = fsp.mkdir(out_dir_path, { recursive: true });
+    await fsp.mkdir(out_dir_path, { recursive: true });
 
     // Create a config ini in the temporary directory
     const config_ini_path = path.join(tmpdir, 'config.ini');
     const config_ini = new ConfigIni(config_ini_path, false);
     // TODO: saner way to set defaults here
-    config_ini.set('path', 'read-data', '__PATH__system-read-data__');
+    config_ini.set('path', 'read-data', this.base_factorio.read_data_path);
     config_ini.set('path', 'write-data', out_dir_path);
     config_ini.set('general', 'locale', 'auto');
     config_ini.set('other', 'enable-blueprint-storage-cloud-sync', 'false');
-    const p3 = config_ini.save();
+    await config_ini.save();
 
-    // Wait for basic dir structure to be built
-    await Promise.all([p1, p2, p3]);
+    const base = await createFactorioInstance(
+      this.base_factorio.binary_path,
+      false,
+      config_ini_path,
+    );
+    this._factorio = await createModdedFactorioInstance(
+      base,
+      false,
+      mods_dir_path,
+    );
   }
 
   /** Install and enable a mod in this cleanroom; attempts to source the mod from the base Factorio installation's mod dir. */
@@ -71,8 +78,9 @@ export class Cleanroom {
       return false;
     }
 
-    this.factorio.mods_dir.link(original_mod);
+    await this.factorio.mods_dir.link(original_mod);
     this.factorio.mod_list.set(mod_name, true, version);
+    return true;
   }
 
   /** Remove the cleanroom without following links to installed mods. */
