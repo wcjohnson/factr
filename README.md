@@ -155,6 +155,11 @@ failed.
 An optional `hooks.mjs` in a test directory can export `before` and/or `after`.
 Hooks are run once per test.
 
+Hook arguments are `BeforeHookContext` and `AfterHookContext` instances,
+exported by `factorio-factr`, with the fields below.
+Typed hooks must return `Promise<BeforeHookResult>` (`void`) or
+`Promise<AfterHookResult>` (`{ passed: boolean }`), respectively.
+
 - `before({ test, cleanroom })` runs after the cleanroom is fully configured,
   immediately before Factorio starts. It can create fixtures or other required data.
 - `after({ test, cleanroom, result })` runs before cleanroom teardown, even if

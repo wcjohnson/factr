@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Ajv } from "ajv";
 import { execa } from "execa";
-import { factr } from "factorio-factr";
+import { factr, BeforeHookContext, AfterHookContext } from "factorio-factr";
 import { FactorioInstance, createFactorioInstance } from "../dist/factorio/factorio-instance.js";
 import { Cleanroom } from "../dist/cleanroom.js";
 import { ModsDir } from "../dist/factorio/mods-dir.js";
@@ -388,6 +388,7 @@ export async function after({ test, cleanroom, result }) {
   assert.equal(hookLookups, 1, "runs must use the callbacks loaded during expansion");
   assert.equal((tap.match(/^ok /gm) ?? []).length, 2, tap);
   assert.equal(hooks.contexts.length, 2);
+  assert.ok(hooks.contexts.every((context) => context instanceof BeforeHookContext));
   assert.notEqual(hooks.contexts[0].cleanroom, hooks.contexts[1].cleanroom);
   for (const item of collected.tests) {
     assert.deepEqual(hooks.events.filter(([name]) => name === item.name).map(([, event]) => event),
@@ -403,10 +404,14 @@ test("direct Test runs use constructor callbacks without loading hook files", as
   const folder = await testFolder(root, "suite", "injected", {}, "");
   await writeHooks(folder, "throw new Error('This module must not be loaded');");
   const item = new Test(folder, "injected", "suite", {}, base,
-    async ({ cleanroom }) => {
+    async (context) => {
+      assert.ok(context instanceof BeforeHookContext);
+      const { cleanroom } = context;
       await writeFile(join(cleanroom.factorio.write_data_path, "input.txt"), "prepared");
     },
-    async ({ test, result }) => {
+    async (context) => {
+      assert.ok(context instanceof AfterHookContext);
+      const { test, result } = context;
       assert.equal(test, item);
       assert.equal(result.output.stdout, "prepared");
       await writeFile(join(test.path, "after.txt"), "checked");

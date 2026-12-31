@@ -12,6 +12,12 @@ import { Cleanroom } from './cleanroom.ts';
 import { builtin_mods } from './factorio/mod-list.ts';
 import schema from './test.schema.json' with { type: 'json' };
 import { allSettledOrThrow } from './util/async.ts';
+import {
+  BeforeHookContext,
+  AfterHookContext,
+  type TestHookResult,
+  type TestHooks,
+} from './hooks.ts';
 
 const ajv = new Ajv({ allErrors: true });
 let validateSpec: ValidateFunction<TestSpec> | undefined;
@@ -46,28 +52,6 @@ export interface TestSpec {
 
   /** Config.ini settings to apply, as a map from section name to key-value pairs. */
   configIni?: { [section: string]: { [key: string]: ConfigIniValue } };
-}
-
-export interface TestHookContext {
-  test: Test;
-  cleanroom: Cleanroom;
-}
-
-export interface TestHookResult {
-  passed: boolean;
-  output?: Awaited<ReturnType<FactorioInstanceModded['run']>>;
-  error?: unknown;
-}
-
-export interface TestAfterHookContext extends TestHookContext {
-  result: Readonly<TestHookResult>;
-}
-
-export interface TestHooks {
-  before?: (context: TestHookContext) => void | Promise<void>;
-  after?: (
-    context: TestAfterHookContext,
-  ) => void | { passed: boolean } | Promise<void | { passed: boolean }>;
 }
 
 async function loadHooks(testPath: string): Promise<TestHooks> {
@@ -162,7 +146,7 @@ export class Test {
       );
     }
     const cleanroom = new Cleanroom(this.base_factorio);
-    const context: TestHookContext = { test: this, cleanroom };
+    const context = new BeforeHookContext(this, cleanroom);
     let failed = false;
     let testError: unknown;
     try {
@@ -251,10 +235,9 @@ export class Test {
         result = { passed: false, error };
       }
       try {
-        const override: unknown = await this.after?.({
-          ...context,
-          result: { ...result },
-        });
+        const override: unknown = await this.after?.(
+          new AfterHookContext(this, cleanroom, result),
+        );
         if (override !== undefined) {
           if (
             typeof override !== 'object' ||

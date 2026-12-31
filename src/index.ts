@@ -7,12 +7,15 @@ import {
 import { findFactorioBinaryPath } from './factorio/find-factorio.ts';
 import { collectTests } from './test.ts';
 
+export { BeforeHookContext, AfterHookContext } from './hooks.ts';
 export type {
-  TestHookContext,
+  BeforeHookContext as TestHookContext,
+  AfterHookContext as TestAfterHookContext,
+  BeforeHookResult,
+  AfterHookResult,
   TestHookResult,
-  TestAfterHookContext,
   TestHooks,
-} from './test.ts';
+} from './hooks.ts';
 
 export interface FactrOptions {
   /** Root directory containing test suites. */

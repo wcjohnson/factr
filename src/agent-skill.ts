@@ -84,6 +84,7 @@ end)
   spec and resolved save/scenario_mod/scenario/control_lua; cleanroom.factorio
   exposes write_data_path, mods_dir.path, config_ini.path and helpers. Save any
   in-memory config/mod/settings edits explicitly.
+- Arguments are BeforeHookContext/AfterHookContext instances exported by the package.
 - after runs before teardown, even on preparation/before/Factorio failure once
   cleanroom setup succeeds. result: {passed, output?, error?}; output is successful
   execa output; execution error includes stdout/stderr/exitCode on failure.
