@@ -33,6 +33,12 @@ export type ModSettingsData = {
   [k in ModSettingsScopeName]: ModSettingsScope;
 };
 
+export type ModSetting = {
+  scope: ModSettingsScopeName;
+  name: string;
+  value: ModSettingsValue<string> | { type: 'none'; value?: undefined };
+};
+
 export class ModSettings {
   version: MapVersion;
   settings: ModSettingsData;

@@ -6,7 +6,7 @@ import type {
 } from '../factorio/mod-settings.ts';
 import schema from './tests-schema.json' with { type: 'json' };
 
-export interface BaseTestSpec {
+export interface TJBaseTestSpec {
   name: string; // test suite name, unique within mod
   ticks?: number;
   arg?: string;
@@ -26,14 +26,14 @@ export interface BaseTestSpec {
   results?: { format: 'tap'; filename: string };
 }
 
-export interface SaveTestSpec extends BaseTestSpec {
+export interface TJSaveTestSpec extends TJBaseTestSpec {
   save: string;
 }
-export interface ScenarioTestSpec extends BaseTestSpec {
+export interface TJScenarioTestSpec extends TJBaseTestSpec {
   scenario: string;
 }
 
-export type TestsJsonSpec = SaveTestSpec | ScenarioTestSpec;
+export type TestsJsonSpec = TJSaveTestSpec | TJScenarioTestSpec;
 
 export type TestsJson = TestsJsonSpec[];
 

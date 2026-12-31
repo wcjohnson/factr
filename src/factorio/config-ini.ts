@@ -1,10 +1,9 @@
 import * as fsp from 'node:fs/promises';
 import * as ini from 'ini';
 
-export type ConfigIniData = Record<
-  string,
-  Record<string, string | boolean | null>
->;
+export type ConfigIniValue = string | boolean | null;
+
+export type ConfigIniData = Record<string, Record<string, ConfigIniValue>>;
 
 export class ConfigIni {
   readonly readOnly: boolean;
