@@ -421,7 +421,7 @@ export class Tests {
         .map((save) => {
           const test = makeTest();
           test.save = save;
-          if (saves.length > 1) test.name += ` [${save}]`;
+          if (saves.length > 1) test.name += `/${save}`;
           return test;
         });
     } else {

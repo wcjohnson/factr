@@ -142,7 +142,8 @@ test("runs each matching save with isolated config, mods, settings and arguments
   await writeFile(join(folder, "test.json"), JSON.stringify(item.spec));
   const collected = await collectTests(base, root);
   assert.deepEqual(collected.tests.map((test) => test.save), [join(folder, "a.zip"), join(folder, "b.zip")]);
-  assert.equal(collected.tests[0].name, `suite / saves [${join(folder, "a.zip")}]`);
+  assert.deepEqual(collected.tests.map((test) => test.name),
+    ["a.zip", "b.zip"].map((name) => `suite / saves/${join(folder, name)}`));
   assert.notEqual(collected.tests[0], collected.tests[1]);
   await collected.tests[0].run();
   assert.equal(snapshots.length, 1);
@@ -505,7 +506,7 @@ FactorioInstance.prototype.run = async function (args) {
       assert.match(result.stdout, /\u2717.*scenario-suite\/scenarios\/example\/beta/);
     }
     assert.match(result.stdout, /first-suite \/ failure/);
-    assert.match(result.stdout, /second-suite \/ saves \[/);
+    assert.match(result.stdout, /second-suite \/ saves\//);
     const record = JSON.parse(await readFile(log, "utf8"));
     assert.equal(record.pid, result.pid, "Factorio launches must originate in the CLI process");
     assert.equal(record.maximum, expected);
@@ -513,7 +514,7 @@ FactorioInstance.prototype.run = async function (args) {
   }
 
   const passingName = "second-suite / passing";
-  const saveNames = ["a.zip", "b.zip"].map((name) => `second-suite / saves [${join(saves, name)}]`);
+  const saveNames = ["a.zip", "b.zip"].map((name) => `second-suite / saves/${join(saves, name)}`);
   for (const flag of ["--test-filter", "--tests-filter"]) {
     for (const [filter, expectedNames] of [
       ["second-suite/passing", [passingName]],
