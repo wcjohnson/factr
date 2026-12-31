@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ModsDir } from "../dist/factorio/mods-dir.js";
+import { checkIsValidModDir } from "../dist/factorio/mod-info.js";
 
 async function tempDir(t) {
   const directory = await mkdtemp(join(tmpdir(), "factr-mods-"));
@@ -187,4 +188,60 @@ test("has returns undefined when the mods directory is missing", async (t) => {
   const mods = join(await tempDir(t), "missing");
 
   assert.equal(await new ModsDir(mods).has("foo"), undefined);
+});
+
+test("createMod creates a valid unversioned mod directory", async (t) => {
+  const root = await tempDir(t);
+  const mods = new ModsDir(root);
+
+  await mods.createMod("foo", "1.2.3");
+
+  const modPath = join(root, "foo");
+  assert.deepEqual(await readdir(root), ["foo"]);
+  assert.deepEqual(JSON.parse(await readFile(join(modPath, "info.json"), "utf8")), {
+    name: "foo",
+    version: "1.2.3",
+    factorio_version: "2.1",
+    title: "foo",
+    author: "anonymous",
+  });
+  assert.equal(await checkIsValidModDir(modPath, "foo", "1.2.3"), true);
+  assert.equal((await mods.hasVersion("foo", "1.2.3")).path, modPath);
+});
+
+test("createMod rejects existing mods without modifying them", async (t) => {
+  for (const existing of ["foo", "foo_2.0.0", "foo_2.0.0.zip"]) {
+    const root = await tempDir(t);
+    if (existing.endsWith(".zip")) {
+      await writeFile(join(root, existing), "original");
+    } else {
+      await modFolder(join(root, existing), "2.0.0");
+    }
+
+    await assert.rejects(new ModsDir(root).createMod("foo", "1.0.0"), /already exists/);
+    assert.deepEqual(await readdir(root), [existing]);
+    const contents = existing.endsWith(".zip")
+      ? await readFile(join(root, existing), "utf8")
+      : await readFile(join(root, existing, "info.json"), "utf8");
+    assert.equal(contents, existing.endsWith(".zip") ? "original" : '{"name":"foo","version":"2.0.0"}');
+  }
+});
+
+test("createMod requires an existing mods directory", async (t) => {
+  const root = await tempDir(t);
+  await assert.rejects(new ModsDir(join(root, "missing")).createMod("foo", "1.0.0"),
+    { code: "ENOENT" });
+  assert.deepEqual(await readdir(root), []);
+});
+
+test("createMod rejects invalid names and versions without creating files", async (t) => {
+  const root = await tempDir(t);
+  const mods = new ModsDir(root);
+  for (const name of ["", "../foo", "foo\\bar", ".hidden", "node_modules", "a".repeat(101)]) {
+    await assert.rejects(mods.createMod(name, "1.0.0"), /Invalid mod name/);
+  }
+  for (const version of ["", "1.0", "1.0.0-beta", "1.0.65536"]) {
+    await assert.rejects(mods.createMod("foo", version), /Invalid mod version/);
+  }
+  assert.deepEqual(await readdir(root), []);
 });

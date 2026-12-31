@@ -58,6 +58,8 @@ export class ModList {
       mod.enabled = enabled;
       if (version !== undefined) {
         mod.version = version;
+      } else {
+        delete mod.version;
       }
     } else {
       if (version !== undefined) {

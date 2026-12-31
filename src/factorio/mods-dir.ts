@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
-import type { ModInfo } from './mod-info.ts';
+import { createMinimalModInfo, type ModInfo } from './mod-info.ts';
 
 export interface ModDirEntry {
   version: string | undefined;
@@ -46,7 +46,10 @@ export class ModsDir {
   }
 
   /** Determine if the given mod exists in the vfs, insisting on a specific version. */
-  public async hasVersion(mod_name: string, version: string) {
+  public async hasVersion(
+    mod_name: string,
+    version: string,
+  ): Promise<ModDirEntry | undefined> {
     let test_path = path.resolve(this.path, mod_name);
     let result = await probeModDir(test_path);
     if (result && result.info.version === version) {
@@ -88,7 +91,7 @@ export class ModsDir {
    * filenames. An unversioned folder wins (its version is unknown); otherwise the
    * highest version is returned.
    */
-  public async has(mod_name: string): Promise<ModDirEntry | undefined> {
+  public async hasAny(mod_name: string): Promise<ModDirEntry | undefined> {
     const mods = await this.list();
 
     // Compare filenames, so a mod whose name ends like a version still matches
@@ -107,6 +110,18 @@ export class ModsDir {
           // A folder beats a zip of the same version, as in hasVersion
           Number(a.from === 'zip') - Number(b.from === 'zip'),
       )[0];
+  }
+
+  /** Determine if a mod exists in the vfs, optionally insisting on a specific version. */
+  public async has(
+    mod_name: string,
+    version?: string,
+  ): Promise<ModDirEntry | undefined> {
+    if (version === undefined) {
+      return this.hasAny(mod_name);
+    } else {
+      return this.hasVersion(mod_name, version);
+    }
   }
 
   /**
@@ -199,5 +214,53 @@ export class ModsDir {
       }
     }
     return linked;
+  }
+
+  /** Ensure that the mods directory exists, creating it if necessary. */
+  public async ensureExists(): Promise<void> {
+    try {
+      const stats = await fsp.stat(this.path);
+      if (!stats.isDirectory()) {
+        throw new Error(`Mods path is not a directory: ${this.path}`);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        await fsp.mkdir(this.path, { recursive: true });
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  /** Create an unversioned mod folder in an existing mods directory. */
+  public async createMod(mod_name: string, version: string): Promise<void> {
+    if (
+      !mod_name ||
+      mod_name.length > 100 ||
+      mod_name.startsWith('.') ||
+      mod_name === 'node_modules' ||
+      path.basename(mod_name) !== mod_name ||
+      path.win32.basename(mod_name) !== mod_name ||
+      (process.platform === 'win32' && /[. ]$/.test(mod_name))
+    ) {
+      throw new Error(`Invalid mod name: ${mod_name}`);
+    }
+    if (
+      !/^\d+\.\d+\.\d+$/.test(version) ||
+      version.split('.').some((part) => Number(part) > 65535)
+    ) {
+      throw new Error(`Invalid mod version: ${version}`);
+    }
+
+    if (await this.hasAny(mod_name)) {
+      throw new Error(`Mod already exists: ${mod_name}`);
+    }
+    const mod_path = path.resolve(this.path, mod_name);
+    await fsp.mkdir(mod_path);
+    await fsp.writeFile(
+      path.join(mod_path, 'info.json'),
+      JSON.stringify(createMinimalModInfo(mod_name, version), null, 2) + '\n',
+      { flag: 'wx' },
+    );
   }
 }

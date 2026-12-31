@@ -10,6 +10,7 @@ import {
   getDefaultConfigPath,
 } from './util/system-paths.js';
 import { ModSettings } from './mod-settings.js';
+import { ModsDir } from './mods-dir.js';
 
 export class FactorioInstance {
   readonly binary_path: string;
@@ -82,6 +83,7 @@ export class FactorioInstance {
     throw new Error('Unable to determine Factorio version');
   }
 
+  /** Run Factorio. The result is an `execa` execution result */
   public async run(args: string[] = []) {
     return execa(this.binary_path, args, {
       env: { ...process.env, SteamAppId: '427520' },
@@ -94,25 +96,27 @@ export class FactorioInstance {
 }
 
 export class FactorioInstanceModded extends FactorioInstance {
-  mods: ModList;
+  mod_list: ModList;
   mod_settings: ModSettings;
+  mods_dir: ModsDir;
 
   constructor(
     base_instance: FactorioInstance,
-    mods: ModList,
+    mod_list: ModList,
     mod_settings: ModSettings,
   ) {
     super(base_instance.binary_path, base_instance.config_ini);
-    this.mods = mods;
+    this.mod_list = mod_list;
     this.mod_settings = mod_settings;
+    this.mods_dir = new ModsDir(this.getModsPath());
   }
 
   public override async run(args: string[] = []) {
-    return super.run([...args, '--mod-directory', this.mods.path]);
+    return super.run([...args, '--mod-directory', this.mod_list.path]);
   }
 
   public override getModsPath(): string {
-    return path.posix.normalize(path.resolve(this.mods.path));
+    return path.posix.normalize(path.resolve(this.mod_list.path));
   }
 }
 

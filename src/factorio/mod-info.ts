@@ -10,10 +10,10 @@ export interface ModInfo {
   factorio_version: string;
   title: string;
   author: string;
-  homepage: string;
-  contact: string;
-  description: string;
-  dependencies: string[];
+  homepage?: string;
+  contact?: string;
+  description?: string;
+  dependencies?: string[];
 }
 
 /** Given a mod's directory (where its info.json lives), check if it is a valid mod directory possibly matching the given name and version */
@@ -37,4 +37,14 @@ export async function checkIsValidModDir(
     }
   } catch (error) {}
   return false;
+}
+
+export function createMinimalModInfo(name: string, version: string): ModInfo {
+  return {
+    name,
+    version,
+    factorio_version: '2.1',
+    title: name,
+    author: 'anonymous',
+  };
 }
