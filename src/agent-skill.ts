@@ -28,6 +28,7 @@ tests/                      --tests-path root
     item-registration/      test
       test.json             required, strict JSON
       control.lua           optional test scenario
+      hooks.mjs             optional Node.js before/after hooks
     saved-world/            another test
       test.json
       saves/sample.zip      optional save
@@ -74,6 +75,22 @@ end)
   string), color ({r,g,b,a} numbers), or none (omit value).
 - configIni: section/key maps with string, boolean, or null values.
   Never override path.read-data or path.write-data.
+
+## Node.js hooks
+- Optional hooks.mjs exports before({test, cleanroom}) and/or
+  after({test, cleanroom, result}); async functions are awaited per resolved run
+  within --jobs. Use ESM exports; no package.json needed, even inside CommonJS.
+- before runs after configuration, before Factorio. test exposes path/name/suite,
+  spec and resolved save/scenario_mod/scenario/control_lua; cleanroom.factorio
+  exposes write_data_path, mods_dir.path, config_ini.path and helpers. Save any
+  in-memory config/mod/settings edits explicitly.
+- after runs before teardown, even on preparation/before/Factorio failure once
+  cleanroom setup succeeds. result: {passed, output?, error?}; output is successful
+  execa output; execution error includes stdout/stderr/exitCode on failure.
+- after returns undefined to preserve the outcome or {passed: boolean} to override
+  Factorio's result. Import/preparation/hook/teardown errors always fail; throwing
+  fails. Modules are shared/cached across concurrent runs: avoid per-run globals,
+  never edit linked mods/base files, log to stderr, copy artifacts before teardown.
 
 ## Test design and pitfalls
 - Assert observable behavior and edge cases, not just startup. Arrange needed

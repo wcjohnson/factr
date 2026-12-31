@@ -27,6 +27,7 @@ tests/                         Test root. This is what you pass to the CLI.
 |-- smoke/                     Underneath the root is one folder for each suite.
 |   |-- example/               Each suite has one folder per test.
 |   |   |-- test.json          Every test has a *required* `test.json` spec.
+|   |   |-- hooks.mjs          Optional async Node.js before/after hooks.
 |   |   `-- control.lua        Optional; if a test has a `control.lua` it is
 |   |                          automatically loaded into a scenario and run.
 |   |
@@ -76,6 +77,8 @@ Each test directory **must** contain a `test.json` file:
 ```
 
 A test directory _may_ contain a `control.lua` file. If it does, this file will be copied into a dummy scenario which will be used as the test's primary scenario. (This causes the `scenario` and `save` fields of `test.json` to be ignored.)
+
+A test directory _may_ contain a `hooks.mjs` file. If it does, before and after hooks exported from this file will be run. (See below.)
 
 ## Running tests
 
@@ -146,6 +149,61 @@ A test spec that globs over save files generates multiple tests; these are named
 Factorio's `--test-ticks` and `--test-arg`; without a tick limit, a test must
 end itself. Reaching the tick limit counts as a pass unless the script already
 failed.
+
+## Node.js hooks
+
+An optional `hooks.mjs` in a test directory can export `before` and/or `after`.
+Hooks are run once per test.
+
+- `before({ test, cleanroom })` runs after the cleanroom is fully configured,
+  immediately before Factorio starts. It can create fixtures or other required data.
+- `after({ test, cleanroom, result })` runs before cleanroom teardown, even if
+  preparation, `before`, or Factorio failed (provided cleanroom setup succeeded).
+  It can inspect generated files and decide the result.
+- `test` contains `path`, `name`, `suite`, `spec`, and the resolved `save`,
+  `scenario_mod`/`scenario`, or `control_lua`.
+- `cleanroom.factorio` exposes `write_data_path`, `mods_dir.path`,
+  `config_ini.path`, and the existing configuration/mod helpers. Changes to
+  in-memory configuration, mod lists, or settings must be saved by the hook.
+- `result.passed` is the outcome before `after`. `result.output` is the successful
+  execa result, including `stdout`, `stderr`, and `exitCode`. On failure,
+  `result.error` is the thrown error; Factorio execution errors include those same
+  process fields.
+
+Returning nothing from `after` preserves the outcome. Returning `{ passed: false }`
+fails the run; `{ passed: true }` can accept an otherwise failing Factorio run.
+Overrides cannot hide preparation, hook, or teardown errors. Throwing/rejecting
+from either hook fails the test; multiple failures retain their diagnostics.
+Invalid hook exports, import errors, and invalid `after` return values also fail.
+
+Hooks use ES module syntax. The `.mjs` extension requires no `package.json` and
+works even inside a CommonJS package.
+The Lua test must write `script-output/result.json` with a boolean `passed` field:
+
+```js
+// hooks.mjs
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+export async function before({ cleanroom }) {
+  await mkdir(join(cleanroom.factorio.write_data_path, 'script-output'), {
+    recursive: true,
+  });
+}
+
+export async function after({ cleanroom }) {
+  const report = JSON.parse(
+    await readFile(
+      join(cleanroom.factorio.write_data_path, 'script-output', 'result.json'),
+      'utf8',
+    ),
+  );
+  return { passed: report.passed === true };
+}
+```
+
+Hooks must not write to stdout so that TAP output on stdout stays valid. Cleanrooms are removed after hooks,
+including on failure; copy out any artifacts you need to retain.
 
 ## Node API
 

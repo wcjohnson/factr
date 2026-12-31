@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { Ajv, type ValidateFunction } from 'ajv';
 import type { FactorioInstanceModded } from './factorio/factorio-instance.ts';
 import { Cleanroom } from './cleanroom.ts';
@@ -46,6 +47,48 @@ export interface TestSpec {
   configIni?: { [section: string]: { [key: string]: ConfigIniValue } };
 }
 
+export interface TestHookContext {
+  test: Test;
+  cleanroom: Cleanroom;
+}
+
+export interface TestHookResult {
+  passed: boolean;
+  output?: Awaited<ReturnType<FactorioInstanceModded['run']>>;
+  error?: unknown;
+}
+
+export interface TestAfterHookContext extends TestHookContext {
+  result: Readonly<TestHookResult>;
+}
+
+export interface TestHooks {
+  before?: (context: TestHookContext) => void | Promise<void>;
+  after?: (
+    context: TestAfterHookContext,
+  ) => void | { passed: boolean } | Promise<void | { passed: boolean }>;
+}
+
+async function loadHooks(testPath: string): Promise<TestHooks> {
+  const hooksPath = path.resolve(testPath, 'hooks.mjs');
+  try {
+    if (!(await fsp.stat(hooksPath)).isFile()) {
+      throw new Error(`Not a file: ${hooksPath}`);
+    }
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+      return {};
+    throw error;
+  }
+  const hooks: TestHooks = await import(pathToFileURL(hooksPath).href);
+  for (const name of ['before', 'after'] as const) {
+    if (hooks[name] !== undefined && typeof hooks[name] !== 'function') {
+      throw new TypeError(`${hooksPath}: ${name} must be a function`);
+    }
+  }
+  return hooks;
+}
+
 /**
  * Represents a single run of Factorio with resolved scenario or save parameters.
  *
@@ -53,6 +96,7 @@ export interface TestSpec {
  * - <path>/ - Root of the test. The final folder in this path is considered the test name.
  *   - test.json - Test specification. Required; designates this folder as a test.
  *   - control.lua - optional, if given, the test runs in a nonce mod and scenario with this as the scenario control script. Overrides scenario and save options.
+ *   - hooks.mjs - optional before/after hooks, called once per resolved run.
  */
 export class Test {
   /** Path to the test directory (where test.json resides) */
@@ -109,83 +153,131 @@ export class Test {
         `Test has no single resolved scenario or save: ${this.name}`,
       );
     }
+    const hooks = await loadHooks(this.path);
     const cleanroom = new Cleanroom(this.base_factorio);
+    const context: TestHookContext = { test: this, cleanroom };
     let failed = false;
     let testError: unknown;
     try {
       await cleanroom.setup();
-      const factorio = cleanroom.factorio;
-      for (const [section, values] of Object.entries(
-        this.spec.configIni ?? {},
-      )) {
-        for (const [key, value] of Object.entries(values)) {
-          if (
-            section === 'path' &&
-            (key === 'read-data' || key === 'write-data')
-          ) {
-            throw new Error(`Cannot override cleanroom path setting: ${key}`);
+      let runStarted = false;
+      let result: TestHookResult;
+      try {
+        const factorio = cleanroom.factorio;
+        for (const [section, values] of Object.entries(
+          this.spec.configIni ?? {},
+        )) {
+          for (const [key, value] of Object.entries(values)) {
+            if (
+              section === 'path' &&
+              (key === 'read-data' || key === 'write-data')
+            ) {
+              throw new Error(`Cannot override cleanroom path setting: ${key}`);
+            }
+            factorio.config_ini.set(section, key, value);
           }
-          factorio.config_ini.set(section, key, value);
         }
-      }
-      await factorio.config_ini.save();
+        await factorio.config_ini.save();
 
-      const mods = { ...this.spec.mods };
-      if (
-        !this.control_lua &&
-        this.scenario_mod &&
-        mods[this.scenario_mod] === undefined
-      )
-        mods[this.scenario_mod] = true;
-      for (const [name, version] of Object.entries(mods)) {
-        if (version === false) {
-          factorio.mod_list.set(name, false);
-        } else if (
-          !(await cleanroom.installMod(
-            name,
-            typeof version === 'string' ? version : undefined,
-          ))
-        ) {
-          throw new Error(
-            `Mod not found: ${name}${typeof version === 'string' ? ` ${version}` : ''}`,
+        const mods = { ...this.spec.mods };
+        if (
+          !this.control_lua &&
+          this.scenario_mod &&
+          mods[this.scenario_mod] === undefined
+        )
+          mods[this.scenario_mod] = true;
+        for (const [name, version] of Object.entries(mods)) {
+          if (version === false) {
+            factorio.mod_list.set(name, false);
+          } else if (
+            !(await cleanroom.installMod(
+              name,
+              typeof version === 'string' ? version : undefined,
+            ))
+          ) {
+            throw new Error(
+              `Mod not found: ${name}${typeof version === 'string' ? ` ${version}` : ''}`,
+            );
+          }
+        }
+        if (this.control_lua) {
+          const mod = `factr-test-${randomUUID()}`;
+          await factorio.mods_dir.createMod(mod, '1.0.0');
+          const scenario = path.join(
+            factorio.mods_dir.path,
+            mod,
+            'scenarios',
+            'test',
+          );
+          await fsp.mkdir(scenario, { recursive: true });
+          await fsp.copyFile(
+            this.control_lua,
+            path.join(scenario, 'control.lua'),
+          );
+          factorio.mod_list.set(mod, true);
+          args = ['--test-scenario', `${mod}/test`];
+        }
+        for (const setting of this.spec.settings ?? []) {
+          const value = setting.value;
+          factorio.mod_settings.set(
+            setting.scope,
+            setting.name,
+            value.type === 'none'
+              ? undefined
+              : value.type === 'int'
+                ? { type: 'int', value: BigInt(value.value) }
+                : value,
           );
         }
+        await factorio.mod_list.save();
+        await factorio.mod_settings.save();
+        if (this.spec.ticks !== undefined)
+          args.push('--test-ticks', String(this.spec.ticks));
+        if (this.spec.arg !== undefined) args.push('--test-arg', this.spec.arg);
+        await hooks.before?.(context);
+        runStarted = true;
+        const output = await factorio.run(args);
+        result = { passed: true, output };
+      } catch (error) {
+        result = { passed: false, error };
       }
-      if (this.control_lua) {
-        const mod = `factr-test-${randomUUID()}`;
-        await factorio.mods_dir.createMod(mod, '1.0.0');
-        const scenario = path.join(
-          factorio.mods_dir.path,
-          mod,
-          'scenarios',
-          'test',
-        );
-        await fsp.mkdir(scenario, { recursive: true });
-        await fsp.copyFile(
-          this.control_lua,
-          path.join(scenario, 'control.lua'),
-        );
-        factorio.mod_list.set(mod, true);
-        args = ['--test-scenario', `${mod}/test`];
+      try {
+        const override: unknown = await hooks.after?.({
+          ...context,
+          result: { ...result },
+        });
+        if (override !== undefined) {
+          if (
+            typeof override !== 'object' ||
+            override === null ||
+            !('passed' in override) ||
+            typeof override.passed !== 'boolean'
+          ) {
+            throw new TypeError(
+              `${path.join(this.path, 'hooks.mjs')}: after must return { passed: boolean } or undefined`,
+            );
+          }
+          if (runStarted) {
+            result = {
+              ...result,
+              passed: override.passed,
+              error:
+                !override.passed && result.passed
+                  ? new Error(`after hook marked test as failed: ${this.name}`)
+                  : result.error,
+            };
+          }
+        }
+      } catch (error) {
+        if (!result.passed) {
+          throw new AggregateError(
+            [result.error, error],
+            'Test failed and after hook also failed',
+          );
+        }
+        throw error;
       }
-      for (const setting of this.spec.settings ?? []) {
-        const value = setting.value;
-        factorio.mod_settings.set(
-          setting.scope,
-          setting.name,
-          value.type === 'none'
-            ? undefined
-            : value.type === 'int'
-              ? { type: 'int', value: BigInt(value.value) }
-              : value,
-        );
-      }
-      await factorio.mod_list.save();
-      await factorio.mod_settings.save();
-      if (this.spec.ticks !== undefined)
-        args.push('--test-ticks', String(this.spec.ticks));
-      if (this.spec.arg !== undefined) args.push('--test-arg', this.spec.arg);
-      await factorio.run(args);
+      if (!result.passed) throw result.error;
     } catch (error) {
       failed = true;
       testError = error;
