@@ -1,0 +1,37 @@
+# Agent instructions
+
+## Project
+
+FACTR runs Factorio's headless tests from a TypeScript ESM CLI and Node API.
+Requires Node.js 22.18 or newer.
+
+- `src/index.ts`: public `factr(options)` API returning `{ tap }`. Keep raw TAP
+  streaming separate from terminal output and process exit-status handling.
+- `src/cli.ts`: CLI options, terminal formatting, raw TAP output, and exit status.
+- `src/test.ts`: discovery, glob expansion, and scheduling. Each `Test` represents
+  one Factorio run; `Tests` expands scenarios and saves into individual tests.
+- `src/factorio/`: Factorio configuration, mods, discovery, and the existing
+  execa-based process launcher. Reuse these helpers.
+- `src/cleanroom.ts`: per-run isolation. Always clean up, including on failure;
+  remove mod symlinks without deleting their targets or modifying the base install.
+
+## Development
+
+- Follow existing TypeScript types, explicit `.ts` import extensions, and
+  `.prettierrc`. Edit source, not generated `dist/` files.
+- Preserve promise-based concurrency and the shared `jobs` limit; do not add
+  test-runner worker subprocesses or unbounded parallel execution.
+- Keep mod selection explicit. Do not automatically enable or disable built-in
+  mods in cleanroom setup. ZIP mods support exact scenario names, not globbing.
+- Update relevant JSON schemas and documentation when changing test specs or APIs.
+
+## Validation
+
+- `npm run typecheck`: check TypeScript.
+- `npm run build`: compile to `dist/`, including API declarations.
+- After building, run affected tests with `node --test test/<name>.test.js`.
+  Tests import compiled modules; `npm test` builds and runs the full suite.
+- Real Factorio integration tests are opt-in: set `FACTR_INTEGRATION_FACTORIO`
+  to the executable path before running `test/runner.test.js`.
+- Use `npm run dev -- <args>` for local CLI checks. Release scripts publish to
+  npm; do not run them unless explicitly requested.
