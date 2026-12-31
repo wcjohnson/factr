@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 
-import { Command } from "commander";
-import type { Readable } from "node:stream";
+import { Command, Option } from "commander";
+import { Writable, type Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import tapArc from "tap-arc/src/tap-arc.js";
 import { factr } from "./index.ts";
 
-function specReporter(input: Readable): Promise<boolean> {
-  const reader = tapArc(input, process.stdout, {
-    color: Boolean(process.stdout.isTTY),
+function specReporter(
+  input: Readable,
+  output: NodeJS.WritableStream = process.stdout,
+): Promise<boolean> {
+  const reader = tapArc(input, output, {
+    color: output === process.stdout && Boolean(process.stdout.isTTY),
     showDiff: true,
     verbose: true,
   });
@@ -30,7 +34,19 @@ function specReporter(input: Readable): Promise<boolean> {
   });
 }
 
-const reporters = { spec: specReporter };
+async function tapReporter(input: Readable): Promise<boolean> {
+  // Validate TAP for exit status while discarding the formatted report.
+  const discard = new Writable({
+    write(_chunk, _encoding, callback) { callback(); },
+  });
+  const [passed] = await Promise.all([
+    specReporter(input, discard),
+    pipeline(input, process.stdout, { end: false }),
+  ]);
+  return passed;
+}
+
+const reporters = { spec: specReporter, tap: tapReporter };
 
 const program = new Command()
   .name("factr")
@@ -42,6 +58,8 @@ const program = new Command()
   .option("--tests-path <path>", "Root directory containing test suites")
   .option("--tests-filter <glob>", "Select suite glob or suite glob/test glob")
   .option("--jobs <count>", "Maximum concurrent tests (positive integer or cores)", "2")
+  .addOption(new Option("--output <format>", "Output format")
+    .choices(["spec", "tap"]).default("spec"))
   .allowExcessArguments(false)
   .showHelpAfterError("Run factr --help for usage.");
 
@@ -57,6 +75,7 @@ const options = program.opts<{
   testsPath?: string;
   testsFilter?: string;
   jobs: string;
+  output: keyof typeof reporters;
 }>();
 if (options.help || process.argv.length === 2) {
   program.outputHelp();
@@ -74,7 +93,7 @@ if (options.help || process.argv.length === 2) {
     fail(error instanceof Error ? error.message : String(error));
   }
   try {
-    if (!(await reporters.spec(output))) {
+    if (!(await reporters[options.output](output))) {
       process.exitCode = 1;
     }
   } catch (error) {

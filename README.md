@@ -12,7 +12,9 @@ npx factorio-factr --help
 
 ## Writing Tests
 
-`factr` reads tests from a specially-structured test directory that you provide as input.
+A test in `factr` is one run of the Factorio binary using the headless testing command-line args. Factorio's headless testing protocol is used to decide whether each test passes or fails. Your test code must reach a `script.finish_test(true)` line in order to pass. A `script.finish_test(false)` or any other error, crash, or abnormal termination of the Factorio process will cause your test to fail.
+
+`factr` learns how to run your tests by reading from a specially-structured test directory that you provide as input:
 
 ```text
 tests/                         Test root. This is what you pass to the CLI.
@@ -66,7 +68,7 @@ Each test directory **must** contain a `test.json` file:
 }
 ```
 
-A test directory _may_ contain a `control.lua` file. If it does, this file will be copied into a dummy scenario which will be used as the test scenario. (This causes the `scenario` and `save` fields of `test.json` to be ignored.)
+A test directory _may_ contain a `control.lua` file. If it does, this file will be copied into a dummy scenario which will be used as the test's primary scenario. (This causes the `scenario` and `save` fields of `test.json` to be ignored.)
 
 ## Running tests
 
@@ -98,51 +100,49 @@ By default, `factr` will launch at most 2 Factorio instances at a time; you can 
 ```sh
 # Run up to 4 Factorio instances in parallel
 npx factorio-factr --tests-path ./tests --jobs 4
+# Run as many Factorios as there are cpu cores
+npx factorio-factr --tests-path ./tests --jobs cores
 ```
 
-`--factorio-path` names the Factorio executable; when omitted, FACTR searches
-common installations. `--tests-filter` selects suite names and, optionally,
-test names using glob patterns. Results use the `tap-arc` spec-like reporter;
-the process exits nonzero if a test or the runner fails. Tests run concurrently, with at
-most two Factorio processes by default. Set `--jobs` to a positive integer or
-`cores` to use the number of available CPU cores. The runner produces TAP
-and the CLI formats that stream in-process without starting a separate test runner.
+## Output of a Test Run
 
-For example, a `test.json` specification:
+By default, results use terminal-friendly `spec` output. `factr` can also output TAP. To stream TAP to
+stdout, use `--output tap`:
 
-```json
-{
-  "ticks": 600,
-  "arg": "example",
-  "mods": { "my-mod": true },
-  "settings": [
-    {
-      "scope": "startup",
-      "name": "my-setting",
-      "value": { "type": "bool", "value": true }
-    }
-  ],
-  "configIni": { "general": { "locale": "en" } }
-}
+```sh
+npx factorio-factr --tests-path ./tests --output tap
 ```
 
-When `control.lua` is present, FACTR runs it in a temporary mod and scenario.
-Otherwise specify exactly one of `scenario` (`"mod-name/scenario-glob"`) or
-`save` (a file glob relative to the test directory). Each matching scenario or
-save is run separately. Scenario globs require a mod folder; for ZIP mods,
-specify the exact scenario name. Scenario test results are named
-`<suite>/<test>/<scenarioMod>/<scenario>`, even for a single match. Save and
-`control.lua` test result names are unchanged. Scenario mods are enabled
-automatically; other mods can be enabled with `true` or a version string, or
-disabled with `false`.
-Built-in mods such as `base` are not explicitly enabled or disabled unless
-specified.
-Mods are sourced from the selected installation. `ticks` and `arg` map to
+The `factr` process will exit with code 0 if all tests pass, and nonzero if any test fails or if the runner fails. Runner errors are written to stderr.
+
+## Testing Details
+
+### Isolation
+
+Each test is run in an isolated "clean room" instance of Factorio with its own configuration, modlist, and userdata directories. Base Factorio data and configuration is never modified.
+
+Clean rooms are completely "blank" -- they _do not_ inherit any of your settings, blueprints, mods, et cetera. Any settings you want to see inside the clean room must be given in the `test.json`.
+
+Any mods you want to be available in the clean room must be given in the `mods` field of `tests.json`. Mods are installed into the clean room by symlinking them from your base Factorio install. Therefore any mod you wish to use in testing must be available in your base `mods` folder.
+
+### Test Naming
+
+For the purposes of output, tests are named: their names begin with `<suite>/<test>` where these are taken from the test directory structure.
+
+A test spec that globs over scenarios generates multiple tests; these are named `<suite>/<test>/<scenarioMod>/<scenarioName>` where the scenario fields range over the matched glob.
+
+A test spec that globs over save files generates multiple tests; these are named `<suite>/<test>/<savePath>` where savePath ranges over the matched glob.
+
+### Test Configuration
+
+`ticks` and `arg` fields in `test.json` map to
 Factorio's `--test-ticks` and `--test-arg`; without a tick limit, a test must
 end itself. Reaching the tick limit counts as a pass unless the script already
-failed. `configIni` cannot override the cleanroom's read and write paths.
+failed.
 
 ## Node API
+
+`factr` can be called by other Node modules via api:
 
 ```js
 import { factr } from 'factorio-factr';
@@ -158,21 +158,7 @@ const { tap } = factr({
 await pipeline(tap, process.stdout, { end: false });
 ```
 
-`factr(options)` returns `{ tap }`, where `tap` is a Node readable stream of raw
-TAP, with no terminal formatting or changes to the caller's exit status. Runs
-start when the stream is consumed. Test failures produce `not ok` results; use a
+`tap` is a Node `Readable` stream of raw TAP. Test failures produce `not ok` results; use a
 TAP consumer to determine whether the run passed. Invalid options throw
 synchronously; discovery and other
-runner errors fail the stream. TypeScript definitions export `FactrOptions`.
-
-## Local Development
-
-```sh
-npm ci
-npm run dev -- --help
-npm run typecheck
-npm test
-```
-
-`npm run build` compiles the CLI to `dist/cli.js`. `npm start -- --help` runs the
-compiled CLI.
+runner errors fail the stream.

@@ -28,6 +28,7 @@ for (const [args, error] of [
   [["--tests-path", "tests", "--jobs", "0"], /--jobs must be/],
   [["--tests-path", "tests", "--jobs", "1.5"], /--jobs must be/],
   [["--tests-path", "tests", "--jobs", "many"], /--jobs must be/],
+  [["--tests-path", "tests", "--output", "unknown"], /Allowed choices are spec, tap/],
 ]) {
   test(`rejects unsupported arguments for ${JSON.stringify(args)}`, () => {
     const result = spawnSync(process.execPath, [cli, ...args], {
