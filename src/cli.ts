@@ -5,6 +5,7 @@ import { Writable, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import tapArc from "tap-arc/src/tap-arc.js";
 import { factr } from "./index.ts";
+import { agentSkill } from "./agent-skill.ts";
 
 function specReporter(
   input: Readable,
@@ -54,6 +55,7 @@ const program = new Command()
   .addHelpText("before", "factr - Factorio Automated CLI Test Runner\n")
   .helpOption(false)
   .option("-h, --help", "Show this help message")
+  .option("--agent-skill", "Print the Factorio mod testing agent skill")
   .option("--factorio-path <path>", "Factorio executable (detected when omitted)")
   .option("--tests-path <path>", "Root directory containing test suites")
   .option("--tests-filter <glob>", "Select suite glob or suite glob/test glob")
@@ -71,6 +73,7 @@ function fail(message: string): never {
 program.parse();
 const options = program.opts<{
   help?: boolean;
+  agentSkill?: boolean;
   factorioPath?: string;
   testsPath?: string;
   testsFilter?: string;
@@ -79,6 +82,8 @@ const options = program.opts<{
 }>();
 if (options.help || process.argv.length === 2) {
   program.outputHelp();
+} else if (options.agentSkill) {
+  process.stdout.write(agentSkill);
 } else {
   const testsPath = options.testsPath;
   if (!testsPath) fail("--tests-path is required");

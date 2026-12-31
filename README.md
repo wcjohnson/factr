@@ -2,7 +2,7 @@
 
 FACTR is the Factorio Automated CLI Test Runner, a CLI tool to run unit tests in a headless Factorio environment using the unit testing features that were added in Factorio 2.1.
 
-## Installing `factr`
+## Using `factr`
 
 Factr is a CLI tool packaged for use with `npx`. Requires Node.js 22.18.0 or newer.
 
@@ -10,11 +10,17 @@ Factr is a CLI tool packaged for use with `npx`. Requires Node.js 22.18.0 or new
 npx factorio-factr --help
 ```
 
+Type the following into your coding agent to teach it to use `factr`:
+
+```
+Learn the skill from running `npx factorio-factr --agent-skill`
+```
+
 ## Writing Tests
 
 A test in `factr` is one run of the Factorio binary using the headless testing command-line args. Factorio's headless testing protocol is used to decide whether each test passes or fails. Your test code must reach a `script.finish_test(true)` line in order to pass. A `script.finish_test(false)` or any other error, crash, or abnormal termination of the Factorio process will cause your test to fail.
 
-`factr` learns how to run your tests by reading from a specially-structured test directory that you provide as input:
+`factr` learns about the tests you want to run by reading from a specially-structured test directory that you provide as input:
 
 ```text
 tests/                         Test root. This is what you pass to the CLI.
@@ -46,6 +52,7 @@ Each test directory **must** contain a `test.json` file:
   "mods": {
     "base": true,
     "my-mod": true,
+    "mod-with-scenarios": true,
   },
   // Optional: list of mod settings to apply. Any settings you do not specify will be given their default values.
   "settings": [

@@ -24,6 +24,13 @@ Requires Node.js 22.18 or newer.
 - Keep mod selection explicit. Do not automatically enable or disable built-in
   mods in cleanroom setup. ZIP mods support exact scenario names, not globbing.
 - Update relevant JSON schemas and documentation when changing test specs or APIs.
+- Maintain the standalone mod-testing skill in `src/agent-skill.ts`. Update it
+  whenever runner behavior, CLI options, test layout, schemas, or configuration
+  changes affect its guidance. Keep its examples runnable and ensure the published
+  CLI emits the complete skill with `factr --agent-skill`.
+- Keep the agent skill token-efficient without losing actionable detail:
+  consolidate repeated guidance, use compact examples, and retain runner-specific
+  requirements, limitations, and failure semantics.
 
 ## Validation
 
