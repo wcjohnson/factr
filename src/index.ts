@@ -13,7 +13,7 @@ export type {
   AfterHookContext as TestAfterHookContext,
   BeforeHookResult,
   AfterHookResult,
-  TestHookResult,
+  TestResult as TestHookResult,
   TestHooks,
 } from './hooks.ts';
 

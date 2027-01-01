@@ -2,7 +2,7 @@ import type { Cleanroom } from './cleanroom.ts';
 import type { FactorioInstanceModded } from './factorio/factorio-instance.ts';
 import type { Test } from './test.ts';
 
-export interface TestHookResult {
+export interface TestResult {
   passed: boolean;
   output?: Awaited<ReturnType<FactorioInstanceModded['run']>>;
   error?: unknown;
@@ -24,9 +24,9 @@ export class BeforeHookContext extends HookContext {}
 
 /** Data and methods passed to an `after` hook */
 export class AfterHookContext extends HookContext {
-  readonly result: Readonly<TestHookResult>;
+  readonly result: Readonly<TestResult>;
 
-  constructor(test: Test, cleanroom: Cleanroom, result: TestHookResult) {
+  constructor(test: Test, cleanroom: Cleanroom, result: TestResult) {
     super(test, cleanroom);
     this.result = { ...result };
   }
@@ -36,9 +36,11 @@ export class AfterHookContext extends HookContext {
 export type BeforeHookResult = void;
 
 /** Result type returned by an `after` hook */
-export interface AfterHookResult {
+export interface AfterHookModifiedResult {
   passed: boolean;
 }
+
+export type AfterHookResult = void | AfterHookModifiedResult;
 
 export interface TestHooks {
   before?: (context: BeforeHookContext) => Promise<BeforeHookResult>;

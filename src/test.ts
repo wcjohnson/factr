@@ -15,7 +15,7 @@ import { allSettledOrThrow } from './util/async.ts';
 import {
   BeforeHookContext,
   AfterHookContext,
-  type TestHookResult,
+  type TestResult,
   type TestHooks,
 } from './hooks.ts';
 
@@ -152,7 +152,7 @@ export class Test {
     try {
       await cleanroom.setup();
       let runStarted = false;
-      let result: TestHookResult;
+      let result: TestResult;
       try {
         const factorio = cleanroom.factorio;
         for (const [section, values] of Object.entries(
