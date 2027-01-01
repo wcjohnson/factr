@@ -1,7 +1,7 @@
 import type { Cleanroom } from './cleanroom.ts';
 import type { Test } from './test.ts';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, copyFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 
 export interface TestResult {
   /** Did the test pass? */
@@ -21,17 +21,27 @@ export interface TestResult {
 
 /** Base context for hook execution, providing access to the test and cleanroom environment */
 class HookContext {
-  test: Test;
-  cleanroom: Cleanroom;
+  _test: Test;
+  _cleanroom: Cleanroom;
 
   constructor(test: Test, cleanroom: Cleanroom) {
-    this.test = test;
-    this.cleanroom = cleanroom;
+    this._test = test;
+    this._cleanroom = cleanroom;
   }
 }
 
 /** Data and methods passed to a `before` hook */
-export class BeforeHookContext extends HookContext {}
+export class BeforeHookContext extends HookContext {
+  /** Copy a file from the test directory to the cleanroom's data directory */
+  copyFileToDataDir(srcPath: string, destPath?: string): Promise<void> {
+    const srcFullPath = resolve(this._test.path, srcPath);
+    const destFullPath = join(
+      this._cleanroom.factorio.write_data_path,
+      destPath ?? srcPath,
+    );
+    return copyFile(srcFullPath, destFullPath);
+  }
+}
 
 /** Data and methods passed to an `after` hook */
 export class AfterHookContext extends HookContext {
@@ -45,7 +55,20 @@ export class AfterHookContext extends HookContext {
   /** Read the log file emitted by Factorio during the test run */
   readLog(): Promise<string> {
     return readFile(
-      join(this.cleanroom.factorio.write_data_path, 'factorio-current.log'),
+      join(this._cleanroom.factorio.write_data_path, 'factorio-current.log'),
+      'utf8',
+    );
+  }
+
+  /** Read the captured standard output of the test process */
+  readStdout(): string | undefined {
+    return this.result.stdout;
+  }
+
+  /** Read a file from the `script-output` directory of the test run */
+  readScriptOutput(fileName: string): Promise<string> {
+    return readFile(
+      join(this._cleanroom.factorio.write_data_path, 'script-output', fileName),
       'utf8',
     );
   }

@@ -88,6 +88,8 @@ end)
   exposes write_data_path, mods_dir.path, config_ini.path and helpers. Save any
   in-memory config/mod/settings edits explicitly.
 - Arguments are BeforeHookContext/AfterHookContext instances exported by the package.
+- before: await ctx.copyFileToDataDir(src, dest) copies from the test directory
+  into the cleanroom write directory.
 - after runs before teardown, even on preparation/before/Factorio failure once
   cleanroom setup succeeds. result: {passed, ran, timedOut, outputLimitExceeded,
   stdout?, error?}; timedOut/outputLimitExceeded identify their failures; ran means

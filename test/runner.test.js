@@ -419,6 +419,22 @@ export async function after({ test, cleanroom, result }) {
   }
 });
 
+test("before context copies fixtures relative to the test directory", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "copy", {}, "");
+  await mkdir(join(folder, "fixtures"));
+  await writeFile(join(folder, "fixtures", "input.txt"), "test-local fixture");
+  const cleanroom = new Cleanroom(base);
+  t.after(() => cleanroom.teardown());
+  await cleanroom.setup();
+  const item = new Test(folder, "copy", "suite", {}, base);
+  const context = new BeforeHookContext(item, cleanroom);
+  await context.copyFileToDataDir(join("fixtures", "input.txt"), "copied.txt");
+  assert.equal(await readFile(join(cleanroom.factorio.write_data_path, "copied.txt"), "utf8"),
+    "test-local fixture");
+  await assert.rejects(context.copyFileToDataDir("missing.txt", "missing.txt"), { code: "ENOENT" });
+});
+
 test("direct Test runs use constructor callbacks without loading hook files", async (t) => {
   const { root, base } = await fixture(t);
   const folder = await testFolder(root, "suite", "injected", {}, "");
