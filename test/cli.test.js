@@ -8,6 +8,30 @@ import testSchema from "../dist/test.schema.json" with { type: "json" };
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
+test("full-suite setup honors the Factorio override and rejects missing executables", () => {
+  const setup = new URL("./integration-setup.js", import.meta.url).href;
+  for (const [binary, status] of [
+    [process.execPath, 0],
+    [`${process.execPath}.missing-factr`, 1],
+  ]) {
+    const result = spawnSync(process.execPath, [
+      "--import", setup, "--eval", "process.stdout.write(process.env.FACTR_INTEGRATION_FACTORIO)",
+    ], {
+      encoding: "utf8",
+      env: { ...process.env, FACTR_INTEGRATION_FACTORIO: binary },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stderr);
+    if (status === 0) {
+      assert.equal(result.stdout, binary);
+      assert.equal(result.stderr, "");
+    } else {
+      assert.equal(result.stdout, "");
+      assert.match(result.stderr, /Cannot access Factorio executable/);
+    }
+  }
+});
+
 for (const args of [[], ["--help"], ["-h"]]) {
   test(`shows help for ${JSON.stringify(args)}`, () => {
     const result = spawnSync(process.execPath, [cli, ...args], {

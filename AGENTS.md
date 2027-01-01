@@ -37,7 +37,10 @@ Requires Node.js 22.18 or newer.
 - `npm run typecheck`: check TypeScript.
 - `npm run build`: compile to `dist/`, including API declarations.
 - After building, run affected tests with `node --test test/<name>.test.js`.
-  Tests import compiled modules; `npm test` builds and runs the full suite.
+  Tests import compiled modules; `npm test` builds and runs the default suite.
+- `npm run test:all`: also enable real Factorio integration tests, using
+  `FACTR_INTEGRATION_FACTORIO` or automatic detection. Missing Factorio fails;
+  platform-specific skips still apply.
 - Real Factorio integration tests are opt-in: set `FACTR_INTEGRATION_FACTORIO`
   to the executable path before running `test/runner.test.js`.
 - Use `npm run dev -- <args>` for local CLI checks. Release scripts publish to
