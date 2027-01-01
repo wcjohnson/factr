@@ -5,6 +5,8 @@ import { join } from 'node:path';
 
 export interface TestResult {
   passed: boolean;
+  /** Whether the Factorio process was successfully spawned. */
+  ran: boolean;
   stdout?: string;
   error?: unknown;
 }

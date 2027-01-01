@@ -1,5 +1,5 @@
 import { ModList } from './mod-list.ts';
-import { execa } from 'execa';
+import { spawn } from '../util/spawn.ts';
 import * as path from 'path';
 import * as os from 'os';
 import * as ini from 'ini';
@@ -83,11 +83,14 @@ export class FactorioInstance {
     throw new Error('Unable to determine Factorio version');
   }
 
-  /** Run Factorio. The result is an `execa` execution result */
-  public async run(args: string[] = []) {
-    return execa(this.binary_path, ['--config', this.config_ini.path, ...args], {
-      env: { ...process.env, SteamAppId: '427520' },
-    });
+  /** Run Factorio, capturing stdout and retaining diagnostics on failure. */
+  public async run(args: string[] = [], onSpawn?: () => void) {
+    return spawn(
+      this.binary_path,
+      ['--config', this.config_ini.path, ...args],
+      { ...process.env, SteamAppId: '427520' },
+      onSpawn,
+    );
   }
 
   public getModsPath(): string {
@@ -111,8 +114,8 @@ export class FactorioInstanceModded extends FactorioInstance {
     this.mods_dir = new ModsDir(this.getModsPath());
   }
 
-  public override async run(args: string[] = []) {
-    return super.run([...args, '--mod-directory', this.mod_list.path]);
+  public override async run(args: string[] = [], onSpawn?: () => void) {
+    return super.run([...args, '--mod-directory', this.mod_list.path], onSpawn);
   }
 
   public override getModsPath(): string {

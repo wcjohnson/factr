@@ -47,7 +47,6 @@
   "dependencies": {
     "ajv": "^8.21.0",
     "commander": "^15.1.0",
-    "execa": "^10.2.1",
     "ini": "^7.0.0",
     "tap-arc": "1.3.2"
   }

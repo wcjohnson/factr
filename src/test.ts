@@ -7,7 +7,6 @@ import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { Ajv, type ValidateFunction } from 'ajv';
-import { ExecaError } from 'execa';
 import type { FactorioInstanceModded } from './factorio/factorio-instance.ts';
 import { Cleanroom } from './cleanroom.ts';
 import { builtin_mods } from './factorio/mod-list.ts';
@@ -159,6 +158,7 @@ export class Test {
     try {
       await cleanroom.setup();
       let runStarted = false;
+      let ran = false;
       let result: TestResult;
       try {
         const factorio = cleanroom.factorio;
@@ -236,15 +236,22 @@ export class Test {
         if (this.spec.arg !== undefined) args.push('--test-arg', this.spec.arg);
         await this.before?.(context);
         runStarted = true;
-        const output = await factorio.run(args);
-        result = { passed: true };
+        const output = await factorio.run(args, () => {
+          ran = true;
+        });
+        result = { passed: true, ran: true };
         if (this.after) {
           const { stdout } = output;
           if (stdout !== undefined) result.stdout = stdoutString(stdout);
         }
       } catch (error) {
-        result = { passed: false, error };
-        if (this.after && runStarted && error instanceof ExecaError) {
+        result = { passed: false, ran, error };
+        if (
+          this.after &&
+          runStarted &&
+          error instanceof Error &&
+          'stdout' in error
+        ) {
           const { stdout } = error;
           if (stdout !== undefined) result.stdout = stdoutString(stdout);
         }

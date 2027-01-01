@@ -170,11 +170,14 @@ Typed hooks must return `Promise<BeforeHookResult>` (`void`) or
 - `cleanroom.factorio` exposes `write_data_path`, `mods_dir.path`,
   `config_ini.path`, and the existing configuration/mod helpers. Changes to
   in-memory configuration, mod lists, or settings must be saved by the hook.
-- `result.passed` is the outcome before `after`. `result.stdout` contains captured
-  Factorio stdout as a string on success or process failure. It is prepared only
-  when an after hook exists; no raw execa output object is provided.
-  `result.error` is the original thrown error on failure, including execa
-  diagnostics for process failures.
+- `result.passed` is the outcome before `after`. `result.ran` indicates whether
+  Factorio successfully launched, regardless of its exit status or termination;
+  it is false for preparation, `before`, and launch failures.
+  `result.stdout` contains captured Factorio stdout as a string on success or
+  process failure. It is prepared only when an after hook exists; no raw process
+  output object is provided.
+  `result.error` is the original thrown error on failure, with `stdout`, `stderr`,
+  `exitCode`, and `signal` diagnostics for process failures.
 - `await context.readLog()` reads the run's `factorio-current.log` from the
   cleanroom write directory as UTF-8. Call it in `after`, before teardown removes
   the cleanroom. Read errors reject the promise.

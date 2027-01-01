@@ -10,8 +10,8 @@ Requires Node.js 22.18 or newer.
 - `src/cli.ts`: CLI options, terminal formatting, raw TAP output, and exit status.
 - `src/test.ts`: discovery, glob expansion, and scheduling. Each `Test` represents
   one Factorio run; `Tests` expands scenarios and saves into individual tests.
-- `src/factorio/`: Factorio configuration, mods, discovery, and the existing
-  execa-based process launcher. Reuse these helpers.
+- `src/factorio/`: Factorio configuration, mods, discovery, and process-launching
+  helpers. Reuse these helpers; low-level spawning lives in `src/util/spawn.ts`.
 - `src/cleanroom.ts`: per-run isolation. Always clean up, including on failure;
   remove mod symlinks without deleting their targets or modifying the base install.
 
