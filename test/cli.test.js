@@ -9,6 +9,10 @@ import packageInfo from "../package.json" with { type: "json" };
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
+test("exposes the CLI under the package name", () => {
+  assert.deepEqual(packageInfo.bin, { "factorio-factr": "dist/cli.js" });
+});
+
 test("full-suite setup honors the Factorio override and rejects missing executables", () => {
   const setup = new URL("./integration-setup.js", import.meta.url).href;
   for (const [binary, status] of [
@@ -40,8 +44,8 @@ for (const args of [[], ["--help"], ["-h"]]) {
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0);
-    assert.ok(result.stdout.includes(`factr ${packageInfo.version} - Factorio Automated CLI Test Runner`));
-    assert.match(result.stdout, /Usage: factr/);
+    assert.ok(result.stdout.includes(`factorio-factr ${packageInfo.version} - Factorio Automated CLI Test Runner`));
+    assert.match(result.stdout, /Usage: factorio-factr/);
     assert.match(result.stdout, /-h, --help\s+Show this help message/);
     assert.match(result.stdout, /--version\s+Print the version/);
     assert.equal(result.stderr, "");
@@ -110,7 +114,7 @@ for (const [args, error] of [
     assert.ifError(result.error);
     assert.equal(result.status, 1);
     assert.match(result.stderr, error);
-    assert.match(result.stderr, /Run factr --help for usage\./);
+    assert.match(result.stderr, /Run factorio-factr --help for usage\./);
     assert.equal(result.stdout, "");
   });
 }

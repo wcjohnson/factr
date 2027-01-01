@@ -12,7 +12,7 @@
     }
   },
   "bin": {
-    "factr": "dist/cli.js"
+    "factorio-factr": "dist/cli.js"
   },
   "files": [
     "dist"

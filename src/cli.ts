@@ -72,11 +72,11 @@ const { version }: { version: string } = JSON.parse(
 );
 
 const program = new Command()
-  .name('factr')
+  .name('factorio-factr')
   .usage('[--help]')
   .addHelpText(
     'before',
-    `factr ${version} - Factorio Automated CLI Test Runner\n`,
+    `factorio-factr ${version} - Factorio Automated CLI Test Runner\n`,
   )
   .helpOption(false)
   .option('-h, --help', 'Show this help message')
@@ -106,7 +106,7 @@ const program = new Command()
       .default('spec'),
   )
   .allowExcessArguments(false)
-  .showHelpAfterError('Run factr --help for usage.');
+  .showHelpAfterError('Run factorio-factr --help for usage.');
 
 function fail(message: string): never {
   program.error(message);
