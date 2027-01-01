@@ -89,6 +89,7 @@ export class FactorioInstance {
     onSpawn?: () => void,
     timeout?: number,
     signal?: AbortSignal,
+    maxOutputBytes?: number,
   ) {
     return spawn(
       this.binary_path,
@@ -97,6 +98,7 @@ export class FactorioInstance {
       onSpawn,
       timeout,
       signal,
+      maxOutputBytes,
     );
   }
 
@@ -126,12 +128,14 @@ export class FactorioInstanceModded extends FactorioInstance {
     onSpawn?: () => void,
     timeout?: number,
     signal?: AbortSignal,
+    maxOutputBytes?: number,
   ) {
     return super.run(
       [...args, '--mod-directory', this.mod_list.path],
       onSpawn,
       timeout,
       signal,
+      maxOutputBytes,
     );
   }
 

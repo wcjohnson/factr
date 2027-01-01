@@ -70,6 +70,9 @@ end)
   auto-enabled unless explicitly disabled; list them for clarity.
 - ticks: nonnegative --test-ticks limit; without it a test can run indefinitely.
   arg: string passed as --test-arg, readable as script.test_arg.
+- maxOutputBytes: optional positive safe integer in test.json; combined stdout/
+  stderr cap, default 16777216 (16 MiB). Overflow kills Factorio and fails, retaining
+  the captured prefix; after may override. Does not bound the logfile on disk.
 - settings: [{scope, name, value}]; scopes: startup, runtime-global,
   runtime-per-user. Value: {type, value}; types: bool, string, number, int (decimal
   string), color ({r,g,b,a} numbers), or none (omit value).
@@ -86,7 +89,8 @@ end)
   in-memory config/mod/settings edits explicitly.
 - Arguments are BeforeHookContext/AfterHookContext instances exported by the package.
 - after runs before teardown, even on preparation/before/Factorio failure once
-  cleanroom setup succeeds. result: {passed, ran, timedOut, stdout?, error?}; ran means
+  cleanroom setup succeeds. result: {passed, ran, timedOut, outputLimitExceeded,
+  stdout?, error?}; timedOut/outputLimitExceeded identify their failures; ran means
   Factorio launched, regardless of exit/termination; false for preparation, before,
   or launch failures. stdout is text on success/process failure, prepared only for
   after hooks; error is the original failure. await context.readLog() reads

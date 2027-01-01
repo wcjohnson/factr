@@ -73,6 +73,8 @@ Each test directory **must** contain a `test.json` file:
   "ticks": 600,
   // Optional: passed as `--test-arg`
   "arg": "example",
+  // Optional: combined stdout/stderr capture limit in bytes (default 16 MiB).
+  "maxOutputBytes": 16777216,
 }
 ```
 
@@ -158,6 +160,8 @@ Factorio's `--test-ticks` and `--test-arg`; without a tick limit, a test must
 end itself. Reaching the tick limit counts as a pass unless the script already
 failed.
 
+Each test captures at most 16 MiB of stdout and stderr combined. An optional `maxOutputBytes` in that test's `test.json` changes the cap. Exceeding the cap forcibly terminates Factorio and fails the run, preserving output up to the limit.
+
 ## Node.js hooks
 
 An optional `hooks.mjs` in a test directory can export `before` and/or `after`.
@@ -183,11 +187,14 @@ Typed hooks must return `Promise<BeforeHookResult>` (`void`) or
   it is false for preparation, `before`, and launch failures.
   `result.timedOut` is true only when the subprocess exceeded its wall-clock
   timeout; it is false for other failures and normal completion.
+  `result.outputLimitExceeded` identifies a capture-limit failure and is false
+  otherwise.
   `result.stdout` contains captured Factorio stdout as a string on success or
   process failure. It is prepared only when an after hook exists; no raw process
   output object is provided.
   `result.error` is the original thrown error on failure, with `stdout`, `stderr`,
-  `exitCode`, `signal`, and `timedOut` diagnostics for process failures.
+  `exitCode`, `signal`, `timedOut`, and `outputLimitExceeded` diagnostics for
+  process failures.
 - `await context.readLog()` reads the run's `factorio-current.log` from the
   cleanroom write directory as UTF-8. Call it in `after`, before teardown removes
   the cleanroom. Read errors reject the promise.

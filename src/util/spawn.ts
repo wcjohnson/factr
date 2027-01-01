@@ -1,5 +1,6 @@
 import { spawn as spawnProcess } from 'node:child_process';
 import { addAbortListener } from 'node:events';
+import { StringDecoder } from 'node:string_decoder';
 
 export function validateTimeout(timeout?: number): void {
   if (
@@ -19,8 +20,12 @@ export async function spawn(
   onSpawn?: () => void,
   timeout?: number,
   signal?: AbortSignal,
+  maxOutputBytes = 16 * 1024 * 1024,
 ): Promise<{ stdout: string }> {
   validateTimeout(timeout);
+  if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1) {
+    throw new Error('maxOutputBytes must be a positive safe integer');
+  }
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawnProcess(file, args, {
@@ -29,8 +34,10 @@ export async function spawn(
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let stdout = '';
-    let stderr = '';
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let capturedBytes = 0;
+    let outputLimitExceeded = false;
     let failure: Error | undefined;
     let timedOut = false;
     const timer =
@@ -55,14 +62,37 @@ export async function spawn(
     };
     child.once('exit', dispose);
     if (onSpawn) child.once('spawn', onSpawn);
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.on('data', (chunk: string) => {
-      stderr += chunk;
-    });
+    const capture = (
+      stream: 'stdout' | 'stderr',
+      chunks: Buffer[],
+      chunk: Buffer,
+    ) => {
+      if (outputLimitExceeded) return;
+      const remaining = maxOutputBytes - capturedBytes;
+      const retained = Math.min(chunk.length, remaining);
+      if (retained > 0) {
+        chunks.push(
+          retained === chunk.length
+            ? chunk
+            : Buffer.from(chunk.subarray(0, retained)),
+        );
+        capturedBytes += retained;
+      }
+      if (chunk.length > remaining) {
+        outputLimitExceeded = true;
+        clearTimeout(timer);
+        failure ??= new Error(
+          `Command output exceeded ${maxOutputBytes} bytes on ${stream}: ${file}`,
+        );
+        child.kill('SIGKILL');
+      }
+    };
+    child.stdout.on('data', (chunk: Buffer) =>
+      capture('stdout', stdoutChunks, chunk),
+    );
+    child.stderr.on('data', (chunk: Buffer) =>
+      capture('stderr', stderrChunks, chunk),
+    );
     child.once('error', (error) => {
       failure ??= error;
     });
@@ -74,9 +104,16 @@ export async function spawn(
     child.stderr.once('error', onStreamError);
     child.once('close', (exitCode, signal) => {
       dispose();
-      stdout = stdout.replace(/\r?\n$|\r$/, '');
-      stderr = stderr.replace(/\r?\n$|\r$/, '');
-      if (failure || timedOut || exitCode !== 0) {
+      const decode = (chunks: Buffer[]) => {
+        const bytes = Buffer.concat(chunks);
+        const text = outputLimitExceeded
+          ? new StringDecoder('utf8').write(bytes)
+          : bytes.toString('utf8');
+        return text.replace(/\r?\n$|\r$/, '');
+      };
+      const stdout = decode(stdoutChunks);
+      const stderr = decode(stderrChunks);
+      if (failure || timedOut || outputLimitExceeded || exitCode !== 0) {
         const message = timedOut
           ? `Command timed out after ${timeout} milliseconds`
           : signal
@@ -90,6 +127,7 @@ export async function spawn(
             exitCode: exitCode ?? undefined,
             signal: signal ?? undefined,
             timedOut,
+            outputLimitExceeded,
           }),
         );
       } else {

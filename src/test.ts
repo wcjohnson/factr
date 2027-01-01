@@ -51,6 +51,9 @@ export interface TestSpec {
   /** Factorio `test-arg` */
   arg?: string;
 
+  /** Combined stdout/stderr capture limit in bytes. Defaults to 16 MiB. */
+  maxOutputBytes?: number;
+
   /** Mods to enable, as a map from mod name to either `true` or a version string. */
   mods?: { [modname: string]: string | boolean };
 
@@ -248,8 +251,14 @@ export class Test {
           },
           timeout,
           signal,
+          this.spec.maxOutputBytes,
         );
-        result = { passed: true, ran: true, timedOut: false };
+        result = {
+          passed: true,
+          ran: true,
+          timedOut: false,
+          outputLimitExceeded: false,
+        };
         if (this.after) {
           const { stdout } = output;
           if (stdout !== undefined) result.stdout = stdoutString(stdout);
@@ -263,6 +272,11 @@ export class Test {
             error instanceof Error &&
             'timedOut' in error &&
             error.timedOut === true,
+          outputLimitExceeded:
+            runStarted &&
+            error instanceof Error &&
+            'outputLimitExceeded' in error &&
+            error.outputLimitExceeded === true,
           error,
         };
         if (

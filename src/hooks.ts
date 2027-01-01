@@ -9,6 +9,8 @@ export interface TestResult {
   ran: boolean;
   /** Whether the subprocess exceeded its wall-clock timeout. */
   timedOut: boolean;
+  /** Whether combined stdout and stderr exceeded the capture limit. */
+  outputLimitExceeded: boolean;
   stdout?: string;
   error?: unknown;
 }

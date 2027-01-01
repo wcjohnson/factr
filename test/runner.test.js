@@ -16,6 +16,7 @@ import { ModsDir } from "../dist/factorio/mods-dir.js";
 import { ModSettings } from "../dist/factorio/mod-settings.js";
 import { ModList } from "../dist/factorio/mod-list.js";
 import { Test, Tests, collectTests } from "../dist/test.js";
+import { spawn as spawnCaptured } from "../dist/util/spawn.js";
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "factr-runner-"));
@@ -118,6 +119,16 @@ test("validates nested test settings from the extracted schema", async (t) => {
     settings: [{ scope: "startup", name: "bad", value: { type: "int", value: "invalid" } }],
   }));
   await assert.rejects(collectTests(base, testsRoot), /Invalid test specification/);
+});
+
+test("validates per-test maxOutputBytes as a positive safe integer", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "capture", { maxOutputBytes: 1024 }, "");
+  assert.equal((await collectTests(base, root)).tests[0].spec.maxOutputBytes, 1024);
+  for (const maxOutputBytes of [0, -1, 1.5, "1024", null, 9007199254740992]) {
+    await writeFile(join(folder, "test.json"), JSON.stringify({ maxOutputBytes }));
+    await assert.rejects(collectTests(base, root), /Invalid test specification.*maxOutputBytes/);
+  }
 });
 
 test("runs each matching save with isolated config, mods, settings and arguments", async (t) => {
@@ -455,6 +466,7 @@ test("normalizes stdout only when an after hook is present", async (t) => {
       const after = hasAfter ? async ({ result }) => {
         assert.equal(result.ran, true);
         assert.equal(result.timedOut, false);
+        assert.equal(result.outputLimitExceeded, false);
         assert.equal(result.stdout, expected);
         assert.equal("output" in result, false);
       } : undefined;
@@ -515,12 +527,95 @@ test("Factorio launcher captures stdout and failure diagnostics", async (t) => {
           assert.equal(error.exitCode, exitCode);
           assert.equal(error.signal, undefined);
           assert.equal(error.timedOut, false);
+          assert.equal(error.outputLimitExceeded, false);
           return true;
         });
       }
       assert.equal(launches, 1);
     });
   }
+});
+
+test("per-test output caps preserve bounded prefixes and allow after overrides", { timeout: 10000 }, async (t) => {
+  for (const options of [
+    { name: "exact UTF-8 boundary", stdout: "\u00e9".repeat(512), stderr: "", limit: 1024 },
+    { name: "stdout overflow inside UTF-8 character", stdout: "\u00e9".repeat(4096), stderr: "", limit: 1025, overflow: true },
+    { name: "stderr overflow", stdout: "", stderr: "b".repeat(2048), limit: 1024, overflow: true },
+    { name: "combined streams overflow", stdout: "a".repeat(768), stderr: "b".repeat(768), limit: 1024, overflow: true },
+    { name: "after accepts overflow", stdout: "a".repeat(2048), stderr: "", limit: 1024, overflow: true, override: true },
+  ]) {
+    await t.test(options.name, async (t) => {
+      const { root } = await fixture(t);
+      const binary = await factorioInstall(root);
+      const testsRoot = join(root, "tests");
+      const folder = await testFolder(testsRoot, "suite", "capture", { maxOutputBytes: options.limit }, "");
+      await writeHooks(folder, `
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function after({ test, cleanroom, result }) {
+  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+    passed: result.passed, ran: result.ran, timedOut: result.timedOut,
+    outputLimitExceeded: result.outputLimitExceeded, stdout: result.stdout,
+    stderr: result.error?.stderr ?? '', message: result.error?.message,
+    errorLimitExceeded: result.error?.outputLimitExceeded,
+    writePath: cleanroom.factorio.write_data_path,
+  }));
+  ${options.override ? "return { passed: true };" : ""}
+}
+`);
+      const nativeSpawn = childProcess.spawn;
+      let child;
+      mockSpawn(t, (file, args, spawnOptions) => {
+        child = nativeSpawn(process.execPath, ["-e", `
+          process.stdout.write(${JSON.stringify(options.stdout)});
+          process.stderr.write(${JSON.stringify(options.stderr)});
+          ${options.overflow ? "setTimeout(() => process.exit(0), 5000);" : ""}
+        `], spawnOptions);
+        return child;
+      });
+      const tap = await text(factr({
+        testsPath: testsRoot, factorioPath: binary, timeout: 2000,
+      }).tap);
+      const report = JSON.parse(await readFile(join(folder, "result.json"), "utf8"));
+      assert.equal(report.ran, true);
+      assert.equal(report.timedOut, false);
+      assert.equal(report.outputLimitExceeded, Boolean(options.overflow));
+      assert.equal(report.passed, !options.overflow);
+      assert.match(tap, options.overflow && !options.override ? /^not ok 1 /m : /^ok 1 /m);
+      assert.ok(Buffer.byteLength(report.stdout) + Buffer.byteLength(report.stderr) <= options.limit);
+      assert.doesNotMatch(report.stdout + report.stderr, /\ufffd/);
+      assert.ok(options.stdout.startsWith(report.stdout));
+      assert.ok(options.stderr.startsWith(report.stderr));
+      if (options.overflow) {
+        assert.equal(report.errorLimitExceeded, true);
+        assert.match(report.message, new RegExp(`exceeded ${options.limit} bytes on (stdout|stderr)`));
+        assert.equal(Buffer.byteLength(report.stdout) + Buffer.byteLength(report.stderr),
+          options.name.includes("UTF-8") ? 1024 : options.limit);
+        if (options.name.includes("combined")) {
+          assert.ok(report.stdout.length > 0 && report.stderr.length > 0);
+        }
+      } else {
+        assert.equal(report.stdout, options.stdout);
+      }
+      assert.ok(child.exitCode !== null || child.signalCode !== null);
+      await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
+    });
+  }
+});
+
+test("default capture cap is 16 MiB and can be raised", { timeout: 10000 }, async (t) => {
+  const size = 16 * 1024 * 1024 + 1;
+  const args = ["-e", `process.stdout.write('x'.repeat(${size}));`];
+  await assert.rejects(spawnCaptured(process.execPath, args), error => {
+    assert.equal(error.outputLimitExceeded, true);
+    assert.equal(error.timedOut, false);
+    assert.equal(error.stdout.length, size - 1);
+    assert.equal(error.stderr, "");
+    assert.match(error.message, /exceeded 16777216 bytes on stdout/);
+    return true;
+  });
+  const result = await spawnCaptured(process.execPath, args, undefined, undefined, undefined, undefined, size);
+  assert.equal(result.stdout.length, size);
 });
 
 test("API subprocess timeouts preserve output, run hooks, and permit overrides", { timeout: 10000 }, async (t) => {
