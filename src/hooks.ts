@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export interface TestResult {
+  /** Did the test pass? */
   passed: boolean;
   /** Whether the Factorio process was successfully spawned. */
   ran: boolean;
@@ -11,7 +12,10 @@ export interface TestResult {
   timedOut: boolean;
   /** Whether combined stdout and stderr exceeded the capture limit. */
   outputLimitExceeded: boolean;
+  /** Captured standard output of the test process. */
   stdout?: string;
+  /** Captured standard error of the test process. */
+  stderr?: string;
   error?: unknown;
 }
 
@@ -38,6 +42,7 @@ export class AfterHookContext extends HookContext {
     this.result = { ...result };
   }
 
+  /** Read the log file emitted by Factorio during the test run */
   readLog(): Promise<string> {
     return readFile(
       join(this.cleanroom.factorio.write_data_path, 'factorio-current.log'),
