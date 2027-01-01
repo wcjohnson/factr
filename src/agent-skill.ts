@@ -86,11 +86,14 @@ end)
   in-memory config/mod/settings edits explicitly.
 - Arguments are BeforeHookContext/AfterHookContext instances exported by the package.
 - after runs before teardown, even on preparation/before/Factorio failure once
-  cleanroom setup succeeds. result: {passed, ran, stdout?, error?}; ran means
+  cleanroom setup succeeds. result: {passed, ran, timedOut, stdout?, error?}; ran means
   Factorio launched, regardless of exit/termination; false for preparation, before,
   or launch failures. stdout is text on success/process failure, prepared only for
   after hooks; error is the original failure. await context.readLog() reads
   factorio-current.log as UTF-8 before teardown; read errors reject.
+- --timeout <milliseconds> limits each subprocess, not preparation/hooks; positive
+  integer up to 2147483647, unlimited if omitted. Expiry kills Factorio and fails
+  with timedOut: true; after may override. Independent of the game tick limit.
 - after returns undefined to preserve the outcome or {passed: boolean} to override
   Factorio's result. Import/preparation/hook/teardown errors always fail; throwing
   fails. Modules are shared/cached across concurrent runs: avoid per-run globals,

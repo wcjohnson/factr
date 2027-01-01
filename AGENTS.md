@@ -21,6 +21,8 @@ Requires Node.js 22.18 or newer.
   `.prettierrc`. Edit source, not generated `dist/` files.
 - Preserve promise-based concurrency and the shared `jobs` limit; do not add
   test-runner worker subprocesses or unbounded parallel execution.
+- Keep cancellation scoped to a runner's AbortSignal. Stop scheduling, terminate
+  its active children, and await hooks/cleanup; only the CLI owns process signals.
 - Keep mod selection explicit. Do not automatically enable or disable built-in
   mods in cleanroom setup. ZIP mods support exact scenario names, not globbing.
 - Update relevant JSON schemas and documentation when changing test specs or APIs.

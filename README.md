@@ -114,6 +114,14 @@ npx factorio-factr --tests-path ./tests --jobs 4
 npx factorio-factr --tests-path ./tests --jobs cores
 ```
 
+Use `--timeout <milliseconds>` to limit each Factorio subprocess's wall-clock
+runtime (a positive integer, at most 2147483647). If the timeout expires, it is
+treated as if Factorio had crashed. The default timeout is unlimited.
+
+```sh
+npx factorio-factr --tests-path ./tests --timeout 60000
+```
+
 ## Output of a Test Run
 
 By default, results use terminal-friendly `spec` output. `factr` can also output TAP. To stream TAP to
@@ -173,11 +181,13 @@ Typed hooks must return `Promise<BeforeHookResult>` (`void`) or
 - `result.passed` is the outcome before `after`. `result.ran` indicates whether
   Factorio successfully launched, regardless of its exit status or termination;
   it is false for preparation, `before`, and launch failures.
+  `result.timedOut` is true only when the subprocess exceeded its wall-clock
+  timeout; it is false for other failures and normal completion.
   `result.stdout` contains captured Factorio stdout as a string on success or
   process failure. It is prepared only when an after hook exists; no raw process
   output object is provided.
   `result.error` is the original thrown error on failure, with `stdout`, `stderr`,
-  `exitCode`, and `signal` diagnostics for process failures.
+  `exitCode`, `signal`, and `timedOut` diagnostics for process failures.
 - `await context.readLog()` reads the run's `factorio-current.log` from the
   cleanroom write directory as UTF-8. Call it in `after`, before teardown removes
   the cleanroom. Read errors reject the promise.
@@ -225,11 +235,14 @@ including on failure; copy out any artifacts you need to retain.
 import { factr } from 'factorio-factr';
 import { pipeline } from 'node:stream/promises';
 
+const controller = new AbortController();
 const { tap } = factr({
   testsPath: './tests',
   testsFilter: 'smoke*/load*', // optional
   factorioPath: '/path/to/factorio', // optional; detected when omitted
   jobs: 2, // optional; positive integer or 'cores', defaults to 2
+  timeout: 60000, // optional; per-test milliseconds, defaults to unlimited
+  signal: controller.signal, // optional; abort to cancel this run
 });
 
 await pipeline(tap, process.stdout, { end: false });

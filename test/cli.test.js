@@ -79,6 +79,11 @@ for (const [args, error] of [
   [["--tests-path", "tests", "--jobs", "0"], /--jobs must be/],
   [["--tests-path", "tests", "--jobs", "1.5"], /--jobs must be/],
   [["--tests-path", "tests", "--jobs", "many"], /--jobs must be/],
+  [["--tests-path", "tests", "--timeout", "0"], /--timeout must be/],
+  [["--tests-path", "tests", "--timeout", "-1"], /--timeout must be/],
+  [["--tests-path", "tests", "--timeout", "1.5"], /--timeout must be/],
+  [["--tests-path", "tests", "--timeout", "many"], /--timeout must be/],
+  [["--tests-path", "tests", "--timeout", "2147483648"], /--timeout must be/],
   [["--tests-path", "tests", "--output", "unknown"], /Allowed choices are spec, tap/],
 ]) {
   test(`rejects unsupported arguments for ${JSON.stringify(args)}`, () => {

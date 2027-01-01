@@ -454,6 +454,7 @@ test("normalizes stdout only when an after hook is present", async (t) => {
       }));
       const after = hasAfter ? async ({ result }) => {
         assert.equal(result.ran, true);
+        assert.equal(result.timedOut, false);
         assert.equal(result.stdout, expected);
         assert.equal("output" in result, false);
       } : undefined;
@@ -513,11 +514,314 @@ test("Factorio launcher captures stdout and failure diagnostics", async (t) => {
           assert.equal(error.stderr, stderr);
           assert.equal(error.exitCode, exitCode);
           assert.equal(error.signal, undefined);
+          assert.equal(error.timedOut, false);
           return true;
         });
       }
       assert.equal(launches, 1);
     });
+  }
+});
+
+test("API subprocess timeouts preserve output, run hooks, and permit overrides", { timeout: 10000 }, async (t) => {
+  for (const mode of ["timeout", "override", "unlimited"]) {
+    await t.test(mode, async (t) => {
+      const { root } = await fixture(t);
+      const binary = await factorioInstall(root);
+      const testsRoot = join(root, "tests");
+      const folder = await testFolder(testsRoot, "suite", "timeout", {}, "");
+      await writeHooks(folder, `
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function before() {
+  await new Promise(resolve => setTimeout(resolve, 600));
+}
+export async function after({ test, cleanroom, result }) {
+  await new Promise(resolve => setTimeout(resolve, 600));
+  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+    ...result,
+    error: result.error && {
+      message: result.error.message, stderr: result.error.stderr,
+      timedOut: result.error.timedOut,
+    },
+    writePath: cleanroom.factorio.write_data_path,
+  }));
+  ${mode === "override" ? "return { passed: true };" : ""}
+}
+`);
+      const nativeSpawn = childProcess.spawn;
+      let child;
+      let started;
+      mockSpawn(t, (file, args, options) => {
+        started = Date.now();
+        child = nativeSpawn(process.execPath, ["-e", `
+          process.stdout.write('before timeout\\n');
+          process.stderr.write('timeout diagnostic\\n');
+          process.on('SIGTERM', () => {});
+          setTimeout(() => process.exit(0), ${mode === "unlimited" ? 700 : 5000});
+        `], options);
+        return child;
+      });
+      const tap = await text(factr({
+        testsPath: testsRoot, factorioPath: binary,
+        ...(mode === "unlimited" ? {} : { timeout: 500 }),
+      }).tap);
+      const elapsed = Date.now() - started;
+      const result = JSON.parse(await readFile(join(folder, "result.json"), "utf8"));
+      assert.equal(result.ran, true);
+      assert.equal(result.timedOut, mode !== "unlimited");
+      assert.equal(result.passed, mode === "unlimited");
+      assert.equal(result.stdout, "before timeout");
+      assert.match(tap, mode === "timeout" ? /^not ok 1 /m : /^ok 1 /m);
+      if (mode !== "unlimited") {
+        assert.match(result.error.message, /timed out after 500 milliseconds/);
+        assert.equal(result.error.stderr, "timeout diagnostic");
+        assert.equal(result.error.timedOut, true);
+        assert.ok(elapsed >= 500, `terminated too early: ${elapsed}ms`);
+        assert.ok(elapsed < 4000, `subprocess did not terminate promptly: ${elapsed}ms`);
+      }
+      assert.ok(child.exitCode !== null || child.signalCode !== null);
+      await assert.rejects(lstat(result.writePath), { code: "ENOENT" });
+    });
+  }
+});
+
+test("API cancellation kills active children and does not schedule queued tests", { timeout: 10000 }, async (t) => {
+  const { root } = await fixture(t);
+  const binary = await factorioInstall(root);
+  const testsRoot = join(root, "tests");
+  const controller = new AbortController();
+  for (const name of ["a", "b", "c"]) {
+    const folder = await testFolder(testsRoot, "suite", name, {}, "");
+    await writeHooks(folder, `
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function after({ test, cleanroom, result }) {
+  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+    passed: result.passed, ran: result.ran, timedOut: result.timedOut,
+    stdout: result.stdout, writePath: cleanroom.factorio.write_data_path,
+  }));
+  return { passed: true };
+}
+`);
+  }
+  const nativeSpawn = childProcess.spawn;
+  const children = [];
+  let ready = 0;
+  mockSpawn(t, (file, args, options) => {
+    const child = nativeSpawn(process.execPath, ["-e", `
+      process.stdout.write('ready\\n');
+      setTimeout(() => process.exit(0), 5000);
+    `], options);
+    children.push(child);
+    child.stdout.once("data", () => {
+      if (++ready === 2) controller.abort(new Error("cancel test run"));
+    });
+    return child;
+  });
+  await assert.rejects(text(factr({
+    testsPath: testsRoot, factorioPath: binary, jobs: 2, signal: controller.signal,
+  }).tap), /cancel test run/);
+  assert.equal(children.length, 2);
+  for (const child of children) assert.ok(child.exitCode !== null || child.signalCode !== null);
+  for (const name of ["a", "b"]) {
+    const report = JSON.parse(await readFile(join(testsRoot, "suite", name, "result.json"), "utf8"));
+    assert.equal(report.ran, true);
+    assert.equal(report.passed, false);
+    assert.equal(report.timedOut, false);
+    assert.equal(report.stdout, "ready");
+    await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
+  }
+  await assert.rejects(lstat(join(testsRoot, "suite", "c", "result.json")), { code: "ENOENT" });
+});
+
+test("cancelling one API run leaves concurrent runs and process signal handlers alone", { timeout: 10000 }, async (t) => {
+  const { root } = await fixture(t);
+  const binary = await factorioInstall(root);
+  const testsRoot = join(root, "tests");
+  await testFolder(testsRoot, "suite", "cancel", { arg: "cancel" }, "");
+  await testFolder(testsRoot, "suite", "keep", { arg: "keep" }, "");
+  const controller = new AbortController();
+  const listeners = ["SIGINT", "SIGTERM"].map(signal => process.listenerCount(signal));
+  const nativeSpawn = childProcess.spawn;
+  const children = new Map();
+  const cleanrooms = [];
+  mockSpawn(t, (file, args, options) => {
+    const name = args[args.indexOf("--test-arg") + 1];
+    cleanrooms.push(dirname(args[args.indexOf("--config") + 1]));
+    const child = nativeSpawn(process.execPath, ["-e", `
+      process.stdout.write('ready\\n');
+      setTimeout(() => process.exit(0), ${name === "keep" ? 500 : 5000});
+    `], options);
+    children.set(name, child);
+    if (name === "cancel") child.stdout.once("data", () => controller.abort(new Error("cancel only one")));
+    return child;
+  });
+  const results = await Promise.allSettled([
+    text(factr({
+      testsPath: testsRoot, factorioPath: binary,
+      testsFilter: "suite/cancel", signal: controller.signal,
+    }).tap),
+    text(factr({
+      testsPath: testsRoot, factorioPath: binary, testsFilter: "suite/keep",
+    }).tap),
+  ]);
+  assert.equal(results[0].status, "rejected");
+  assert.match(results[0].reason.message, /cancel only one/);
+  assert.equal(results[1].status, "fulfilled");
+  assert.match(results[1].value, /^ok 1 - suite \/ keep$/m);
+  assert.equal(children.get("keep").exitCode, 0);
+  assert.ok(children.get("cancel").exitCode !== null || children.get("cancel").signalCode !== null);
+  assert.deepEqual(["SIGINT", "SIGTERM"].map(signal => process.listenerCount(signal)), listeners);
+  for (const cleanroom of cleanrooms) await assert.rejects(lstat(cleanroom), { code: "ENOENT" });
+});
+
+test("breaking or destroying the TAP stream cancels an in-flight subprocess and awaits cleanup", { timeout: 10000 }, async (t) => {
+  for (const mode of ["break", "destroy"]) {
+    await t.test(mode, async (t) => {
+      const { root } = await fixture(t);
+      const binary = await factorioInstall(root);
+      const testsRoot = join(root, "tests");
+      for (const name of ["fast", "slow"]) {
+        const folder = await testFolder(testsRoot, "suite", name, { arg: name }, "");
+        await writeHooks(folder, `
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function after({ test, cleanroom, result }) {
+  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+    passed: result.passed, ran: result.ran,
+    writePath: cleanroom.factorio.write_data_path,
+  }));
+}
+`);
+      }
+      const nativeSpawn = childProcess.spawn;
+      const children = [];
+      mockSpawn(t, (file, args, options) => {
+        const fast = args[args.indexOf("--test-arg") + 1] === "fast";
+        const child = nativeSpawn(process.execPath, ["-e", `
+          setTimeout(() => process.exit(0), ${fast ? 300 : 5000});
+        `], options);
+        children.push(child);
+        return child;
+      });
+      const { tap } = factr({ testsPath: testsRoot, factorioPath: binary, jobs: 2 });
+      const closed = new Promise(resolve => tap.once("close", resolve));
+      tap.on("error", () => {});
+      let output = "";
+      for await (const chunk of tap) {
+        output += chunk.toString();
+        if (output.includes("suite / fast")) {
+          if (mode === "destroy") tap.destroy();
+          break;
+        }
+      }
+      await closed;
+      assert.equal(children.length, 2);
+      for (const child of children) assert.ok(child.exitCode !== null || child.signalCode !== null);
+      for (const name of ["fast", "slow"]) {
+        const report = JSON.parse(await readFile(join(testsRoot, "suite", name, "result.json"), "utf8"));
+        assert.equal(report.ran, true);
+        assert.equal(report.passed, name === "fast");
+        await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
+      }
+    });
+  }
+});
+
+test("cancellation before launch never spawns Factorio and still cleans up prepared runs", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "cancel", {}, "");
+  const controller = new AbortController();
+  let result;
+  let writePath;
+  const item = new Test(folder, "cancel", "suite", {}, base,
+    async () => controller.abort(new Error("cancel before launch")),
+    async context => {
+      result = context.result;
+      writePath = context.cleanroom.factorio.write_data_path;
+      return { passed: true };
+    });
+  item.control_lua = join(folder, "control.lua");
+  const run = t.mock.method(FactorioInstance.prototype, "run", async () => ({ stdout: "" }));
+  await assert.rejects(item.run(undefined, controller.signal), /cancel before launch/);
+  assert.equal(run.mock.calls.length, 0);
+  assert.equal(result.ran, false);
+  assert.equal(result.timedOut, false);
+  await assert.rejects(lstat(writePath), { code: "ENOENT" });
+  const cancelled = new AbortController();
+  cancelled.abort(new Error("already cancelled"));
+  await assert.rejects(text(factr({
+    testsPath: root, factorioPath: base.binary_path, signal: cancelled.signal,
+  }).tap), /already cancelled/);
+});
+
+test("CLI signals cancel children, stop scheduling, and retain cancellation exit status", { timeout: 30000 }, async (t) => {
+  const { root } = await fixture(t);
+  const binary = await factorioInstall(root);
+  const testsRoot = join(root, "tests");
+  for (const name of ["a", "b", "c"]) {
+    const folder = await testFolder(testsRoot, "suite", name, {}, "");
+    await writeHooks(folder, `
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function after({ test, cleanroom, result }) {
+  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+    ran: result.ran, passed: result.passed,
+    writePath: cleanroom.factorio.write_data_path,
+  }));
+  return { passed: true };
+}
+`);
+  }
+  const preload = join(root, "signals.mjs");
+  await writeFile(preload, `
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { writeFileSync } from 'node:fs';
+const nativeSpawn = childProcess.spawn;
+let ready = 0, launched = 0, closed = 0;
+childProcess.spawn = (file, args, options) => {
+  launched++;
+  const child = nativeSpawn(process.execPath, ['-e',
+    "process.stdout.write('ready\\\\n'); setTimeout(() => process.exit(0), 5000);"], options);
+  child.once('close', () => closed++);
+  child.stdout.once('data', () => {
+    if (++ready === 2) {
+      process.emit(process.env.FACTR_CANCEL_SIGNAL);
+      process.emit(process.env.FACTR_CANCEL_SIGNAL);
+    }
+  });
+  return child;
+};
+syncBuiltinESMExports();
+process.on('exit', () => writeFileSync(process.env.FACTR_CANCEL_REPORT,
+  JSON.stringify({ launched, closed })));
+`);
+  const signals = [["SIGINT", 130], ["SIGTERM", 143]];
+  if (process.platform === "win32") signals.push(["SIGBREAK", 149]);
+  for (const [signal, status, format] of signals.flatMap(([signal, status]) =>
+    ["tap", "spec"].map(format => [signal, status, format]))) {
+    const reportPath = join(root, signal + "-" + format + ".json");
+    const result = spawnSync(process.execPath, [
+      "--import", pathToFileURL(preload).href,
+      fileURLToPath(new URL("../dist/cli.js", import.meta.url)),
+      "--tests-path", testsRoot, "--factorio-path", binary, "--jobs", "2", "--output", format,
+    ], {
+      encoding: "utf8", timeout: 10000,
+      env: { ...process.env, FACTR_CANCEL_SIGNAL: signal, FACTR_CANCEL_REPORT: reportPath },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    assert.match(result.stderr, new RegExp("cancelled by " + signal));
+    assert.deepEqual(JSON.parse(await readFile(reportPath, "utf8")), { launched: 2, closed: 2 });
+    for (const name of ["a", "b"]) {
+      const report = JSON.parse(await readFile(join(testsRoot, "suite", name, "result.json"), "utf8"));
+      assert.equal(report.ran, true);
+      assert.equal(report.passed, false);
+      await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
+    }
+    await assert.rejects(lstat(join(testsRoot, "suite", "c", "result.json")), { code: "ENOENT" });
   }
 });
 
@@ -546,6 +850,7 @@ test("ran distinguishes spawn failures from signal termination even when after a
       item.control_lua = join(folder, "control.lua");
       await item.run();
       assert.equal(result.ran, terminated);
+      assert.equal(result.timedOut, false);
       assert.equal(result.passed, false);
       if (terminated) assert.equal(result.error.signal, "SIGTERM");
       else assert.equal(result.error.code, "ENOENT");
@@ -610,6 +915,7 @@ ${options.beforeOnly ? "" : `export async function after({ test, cleanroom, resu
   await writeFile(join(test.path, 'after.json'), JSON.stringify({
     passed: result.passed,
     ran: result.ran,
+    timedOut: result.timedOut,
     stdout: result.stdout,
     outputPresent: 'output' in result,
     error: result.error && { message: result.error.message, exitCode: result.error.exitCode, stdout: result.error.stdout },
@@ -646,6 +952,7 @@ ${options.beforeOnly ? "" : `export async function after({ test, cleanroom, resu
         const result = JSON.parse(await readFile(join(folder, "after.json"), "utf8"));
         assert.equal(result.passed, !(options.factorioFails || options.beforeFails || options.preparationFails));
         assert.equal(result.ran, !(options.beforeFails || options.preparationFails));
+        assert.equal(result.timedOut, false);
         assert.equal(result.outputPresent, false);
         assert.equal(result.stdout, options.beforeFails || options.preparationFails ? undefined : "Factorio output");
         if (options.factorioFails) {
@@ -702,12 +1009,14 @@ test("CLI runs tests in-process with a shared concurrency limit", async (t) => {
 import { writeFileSync } from 'node:fs';
 import { FactorioInstance } from ${JSON.stringify(new URL("../dist/factorio/factorio-instance.js", import.meta.url).href)};
 let active = 0, maximum = 0, completed = 0;
+const timeouts = [];
 let release;
 const gate = new Promise((resolve) => { release = resolve; });
 process.on('exit', () => writeFileSync(process.env.FACTR_MOCK_LOG, JSON.stringify({
-  pid: process.pid, maximum, completed,
+  pid: process.pid, maximum, completed, timeouts,
 })));
-FactorioInstance.prototype.run = async function (args) {
+FactorioInstance.prototype.run = async function (args, onSpawn, timeout) {
+  timeouts.push(timeout);
   active++;
   maximum = Math.max(maximum, active);
   if (active >= Number(process.env.FACTR_EXPECTED_PEAK)) release();
@@ -736,6 +1045,7 @@ FactorioInstance.prototype.run = async function (args) {
     [["--jobs", "3"], 3],
     [["--jobs", "cores"], Math.min(availableParallelism(), 6)],
     [["--output", "tap"], 2],
+    [["--timeout", "1000"], 2],
   ]) {
     const result = spawnSync(process.execPath, [
       "--import", pathToFileURL(preload).href, cli, "--factorio-path", binary, "--tests-path", testsRoot, ...option,
@@ -768,6 +1078,7 @@ FactorioInstance.prototype.run = async function (args) {
     assert.equal(record.pid, result.pid, "Factorio launches must originate in the CLI process");
     assert.equal(record.maximum, expected);
     assert.equal(record.completed, 6);
+    assert.deepEqual(record.timeouts, Array(6).fill(option.includes("--timeout") ? 1000 : null));
   }
 
   const passingName = "second-suite / passing";
@@ -905,6 +1216,9 @@ test("API rejects invalid options and exposes runner failures as stream errors",
   for (const jobs of [0, -1, 1.5, NaN, Infinity, "2", "many"]) {
     assert.throws(() => factr({ testsPath: "tests", jobs }), /--jobs must be/);
   }
+  for (const timeout of [0, -1, 1.5, NaN, Infinity, 2147483648, "500", null]) {
+    assert.throws(() => factr({ testsPath: "tests", timeout }), /--timeout must be/);
+  }
   const { root } = await fixture(t);
   const binary = await factorioInstall(root);
   await assert.rejects(text(factr({
@@ -919,6 +1233,42 @@ test("API rejects invalid options and exposes runner failures as stream errors",
   await assert.rejects(text(factr({
     testsPath: testsRoot, factorioPath: binary,
   }).tap), /Invalid test specification/);
+});
+
+test("wall-clock timeout terminates real Factorio and runs after before cleanup", {
+  skip: !process.env.FACTR_INTEGRATION_FACTORIO,
+  timeout: 20000,
+}, async (t) => {
+  const { root } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  const folder = await testFolder(testsRoot, "suite", "timeout", { ticks: 2147483647 },
+    `local logged = false
+    script.on_event(defines.events.on_tick, function()
+      if not logged then
+        log("factr-real-timeout")
+        logged = true
+      end
+    end)`);
+  await writeHooks(folder, `
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+export async function after(context) {
+  assert.equal(context.result.ran, true);
+  assert.equal(context.result.passed, false);
+  assert.equal(context.result.timedOut, true);
+  assert.ok((await context.readLog()).includes('factr-real-timeout'));
+  await writeFile(join(context.test.path, 'write-path.txt'),
+    context.cleanroom.factorio.write_data_path);
+}
+`);
+  const tap = await text(factr({
+    testsPath: testsRoot, factorioPath: process.env.FACTR_INTEGRATION_FACTORIO,
+    timeout: 5000,
+  }).tap);
+  assert.match(tap, /^not ok 1 /m);
+  assert.match(tap, /timed out after 5000 milliseconds/);
+  await assert.rejects(lstat(await readFile(join(folder, "write-path.txt"), "utf8")), { code: "ENOENT" });
 });
 
 test("CLI runs real Factorio and reports pass, failure and filters", {

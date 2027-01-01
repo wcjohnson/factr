@@ -84,12 +84,19 @@ export class FactorioInstance {
   }
 
   /** Run Factorio, capturing stdout and retaining diagnostics on failure. */
-  public async run(args: string[] = [], onSpawn?: () => void) {
+  public async run(
+    args: string[] = [],
+    onSpawn?: () => void,
+    timeout?: number,
+    signal?: AbortSignal,
+  ) {
     return spawn(
       this.binary_path,
       ['--config', this.config_ini.path, ...args],
       { ...process.env, SteamAppId: '427520' },
       onSpawn,
+      timeout,
+      signal,
     );
   }
 
@@ -114,8 +121,18 @@ export class FactorioInstanceModded extends FactorioInstance {
     this.mods_dir = new ModsDir(this.getModsPath());
   }
 
-  public override async run(args: string[] = [], onSpawn?: () => void) {
-    return super.run([...args, '--mod-directory', this.mod_list.path], onSpawn);
+  public override async run(
+    args: string[] = [],
+    onSpawn?: () => void,
+    timeout?: number,
+    signal?: AbortSignal,
+  ) {
+    return super.run(
+      [...args, '--mod-directory', this.mod_list.path],
+      onSpawn,
+      timeout,
+      signal,
+    );
   }
 
   public override getModsPath(): string {

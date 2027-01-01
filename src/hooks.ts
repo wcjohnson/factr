@@ -7,6 +7,8 @@ export interface TestResult {
   passed: boolean;
   /** Whether the Factorio process was successfully spawned. */
   ran: boolean;
+  /** Whether the subprocess exceeded its wall-clock timeout. */
+  timedOut: boolean;
   stdout?: string;
   error?: unknown;
 }

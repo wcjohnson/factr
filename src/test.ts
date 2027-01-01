@@ -4,6 +4,7 @@ import type { ConfigIniValue } from './factorio/config-ini.ts';
 import * as path from 'node:path';
 import * as fsp from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { setMaxListeners } from 'node:events';
 import { inspect } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { Ajv, type ValidateFunction } from 'ajv';
@@ -138,7 +139,8 @@ export class Test {
     this.after = after;
   }
 
-  async run() {
+  async run(timeout?: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     let args: string[];
     if (this.control_lua) {
       args = ['--test-scenario', ''];
@@ -161,6 +163,7 @@ export class Test {
       let ran = false;
       let result: TestResult;
       try {
+        signal?.throwIfAborted();
         const factorio = cleanroom.factorio;
         for (const [section, values] of Object.entries(
           this.spec.configIni ?? {},
@@ -234,18 +237,34 @@ export class Test {
         if (this.spec.ticks !== undefined)
           args.push('--test-ticks', String(this.spec.ticks));
         if (this.spec.arg !== undefined) args.push('--test-arg', this.spec.arg);
+        signal?.throwIfAborted();
         await this.before?.(context);
+        signal?.throwIfAborted();
         runStarted = true;
-        const output = await factorio.run(args, () => {
-          ran = true;
-        });
-        result = { passed: true, ran: true };
+        const output = await factorio.run(
+          args,
+          () => {
+            ran = true;
+          },
+          timeout,
+          signal,
+        );
+        result = { passed: true, ran: true, timedOut: false };
         if (this.after) {
           const { stdout } = output;
           if (stdout !== undefined) result.stdout = stdoutString(stdout);
         }
       } catch (error) {
-        result = { passed: false, ran, error };
+        result = {
+          passed: false,
+          ran,
+          timedOut:
+            runStarted &&
+            error instanceof Error &&
+            'timedOut' in error &&
+            error.timedOut === true,
+          error,
+        };
         if (
           this.after &&
           runStarted &&
@@ -466,14 +485,24 @@ export class Tests {
     }
   }
 
-  async *runAll(concurrency = 2): AsyncGenerator<string> {
+  async *runAll(
+    concurrency = 2,
+    timeout?: number,
+    signal?: AbortSignal,
+  ): AsyncGenerator<string> {
     if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
       throw new Error('Concurrency must be a positive integer');
     }
+    const controller = new AbortController();
+    const runSignal = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
+    setMaxListeners(0, runSignal);
+    runSignal.throwIfAborted();
     const tasks = [
       ...this.tests.map((test) => ({
         name: test.name,
-        run: () => test.run(),
+        run: () => test.run(timeout, runSignal),
       })),
       ...this.collection_errors.map(({ name, error }) => ({
         name,
@@ -504,19 +533,26 @@ export class Tests {
       running.set(index, run(index));
     };
     try {
-      while (next < Math.min(concurrency, tasks.length)) start();
+      while (
+        !runSignal.aborted &&
+        next < Math.min(concurrency, tasks.length)
+      ) {
+        start();
+      }
       while (running.size) {
         const result = await Promise.race(running.values());
         running.delete(result.index);
-        if (next < tasks.length) start();
+        if (!runSignal.aborted && next < tasks.length) start();
         let output = `${result.passed ? 'ok' : 'not ok'} ${++completed} - ${tapName(result.name)}\n`;
         if (!result.passed) {
           output += `  ---\n  operator: fail\n  stack: ${JSON.stringify(inspect(result.error, { depth: 6 }))}\n  ...\n`;
         }
         yield `${output}# tests completed\n`;
       }
+      runSignal.throwIfAborted();
       yield `1..${tasks.length}\n`;
     } finally {
+      controller.abort(new Error('Test run cancelled'));
       await Promise.all(running.values());
     }
   }
