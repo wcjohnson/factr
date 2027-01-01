@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { Ajv } from "ajv";
 import { agentSkill } from "../dist/agent-skill.js";
 import testSchema from "../dist/test.schema.json" with { type: "json" };
+import packageInfo from "../package.json" with { type: "json" };
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
@@ -39,11 +40,26 @@ for (const args of [[], ["--help"], ["-h"]]) {
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0);
+    assert.ok(result.stdout.includes(`factr ${packageInfo.version} - Factorio Automated CLI Test Runner`));
     assert.match(result.stdout, /Usage: factr/);
     assert.match(result.stdout, /-h, --help\s+Show this help message/);
+    assert.match(result.stdout, /--version\s+Print the version/);
     assert.equal(result.stderr, "");
   });
 }
+
+test("prints only the package version without configuring or launching Factorio", () => {
+  for (const args of [
+    ["--version"],
+    ["--version", "--tests-path", "missing-tests", "--factorio-path", "missing-factorio", "--jobs", "invalid"],
+  ]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { encoding: "utf8" });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `${packageInfo.version}\n`);
+    assert.equal(result.stderr, "");
+  }
+});
 
 test("prints the standalone agent skill without configuring or launching Factorio", () => {
   for (const args of [
@@ -72,6 +88,7 @@ for (const [args, error] of [
   [["--unknown"], /unknown option '--unknown'/],
   [["unexpected"], /too many arguments/],
   [["--help", "--unknown"], /unknown option '--unknown'/],
+  [["--version", "--unknown"], /unknown option '--unknown'/],
   [["unexpected", "-h"], /too many arguments/],
   [["--factorio-path", "factorio"], /--tests-path is required/],
   [["--tests-path", "tests", "--tests-filter", "suite/"], /--tests-filter must be/],

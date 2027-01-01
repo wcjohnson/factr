@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { Command, Option } from 'commander';
+import { readFile } from 'node:fs/promises';
 import { PassThrough, Writable, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import tapArc from 'tap-arc/src/tap-arc.js';
@@ -66,12 +67,20 @@ async function tapReporter(input: Readable): Promise<boolean> {
 
 const reporters = { spec: specReporter, tap: tapReporter };
 
+const { version }: { version: string } = JSON.parse(
+  await readFile(new URL('../package.json', import.meta.url), 'utf8'),
+);
+
 const program = new Command()
   .name('factr')
   .usage('[--help]')
-  .addHelpText('before', 'factr - Factorio Automated CLI Test Runner\n')
+  .addHelpText(
+    'before',
+    `factr ${version} - Factorio Automated CLI Test Runner\n`,
+  )
   .helpOption(false)
   .option('-h, --help', 'Show this help message')
+  .option('--version', 'Print the version')
   .option('--agent-skill', 'Print the Factorio mod testing agent skill')
   .option(
     '--factorio-path <path>',
@@ -107,6 +116,7 @@ function fail(message: string): never {
 program.parse();
 const options = program.opts<{
   help?: boolean;
+  version?: boolean;
   agentSkill?: boolean;
   factorioPath?: string;
   testsPath?: string;
@@ -117,6 +127,8 @@ const options = program.opts<{
 }>();
 if (options.help || process.argv.length === 2) {
   program.outputHelp();
+} else if (options.version) {
+  process.stdout.write(`${version}\n`);
 } else if (options.agentSkill) {
   process.stdout.write(agentSkill);
 } else {
