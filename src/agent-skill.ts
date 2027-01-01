@@ -107,7 +107,7 @@ end)
 - Assert observable behavior and edge cases, not just startup. Arrange needed
   surfaces/entities/forces/inventories; use deterministic inputs and game ticks,
   not wall-clock delays, connected players, or interactive UI.
-- Test pure helpers via require("__my-mod__.scripts.helper"); keep integration
+- Test pure Lua code via require("__my-mod__.scripts.scriptUnderTest"); keep integration
   tests separate where useful. Shared helpers/assets belong in an enabled mod or
   mod scenario. Mods have separate Lua state: use gameplay or existing remote
   interfaces, not another mod's storage or requiring its control.lua.
