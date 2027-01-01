@@ -18,6 +18,8 @@ npx factorio-factr --tests-path ./tests --tests-filter 'suite*/test*' --output t
 - --tests-filter (alias --test-filter): suite glob or suite-glob/test-glob;
   selects directories, not expanded scenario names.
 - --jobs: positive integer or cores; default 2. --output: spec (default) or raw tap.
+- --timeout <milliseconds>: positive integer up to 2147483647; limits each Factorio
+  subprocess, not preparation/hooks. Unlimited if omitted; independent of ticks.
 - Exit 0 means pass; nonzero means test/runner failure. Runner errors go to stderr.
 - npx factorio-factr --help lists options; --agent-skill prints this guide.
 
@@ -80,30 +82,34 @@ end)
   Never override path.read-data or path.write-data.
 
 ## Node.js hooks
-- Optional hooks.mjs exports before({test, cleanroom}) and/or
-  after({test, cleanroom, result}); async functions are awaited per resolved run
-  within --jobs. Use ESM exports; no package.json needed, even inside CommonJS.
-- before runs after configuration, before Factorio. test exposes path/name/suite,
-  spec and resolved save/scenario_mod/scenario/control_lua; cleanroom.factorio
-  exposes write_data_path, mods_dir.path, config_ini.path and helpers. Save any
-  in-memory config/mod/settings edits explicitly.
-- Arguments are BeforeHookContext/AfterHookContext instances exported by the package.
-- before: await ctx.copyFileToDataDir(src, dest) copies from the test directory
-  into the cleanroom write directory.
-- after runs before teardown, even on preparation/before/Factorio failure once
-  cleanroom setup succeeds. result: {passed, ran, timedOut, outputLimitExceeded,
-  stdout?, error?}; timedOut/outputLimitExceeded identify their failures; ran means
-  Factorio launched, regardless of exit/termination; false for preparation, before,
-  or launch failures. stdout is text on success/process failure, prepared only for
-  after hooks; error is the original failure. await context.readLog() reads
-  factorio-current.log as UTF-8 before teardown; read errors reject.
-- --timeout <milliseconds> limits each subprocess, not preparation/hooks; positive
-  integer up to 2147483647, unlimited if omitted. Expiry kills Factorio and fails
-  with timedOut: true; after may override. Independent of the game tick limit.
-- after returns undefined to preserve the outcome or {passed: boolean} to override
-  Factorio's result. Import/preparation/hook/teardown errors always fail; throwing
-  fails. Modules are shared/cached across concurrent runs: avoid per-run globals,
-  never edit linked mods/base files, log to stderr, copy artifacts before teardown.
+Add hooks.mjs beside test.json with async before(ctx) and/or after(ctx) exports;
+no package.json is needed. Hooks run per resolved test.
+
+- Setup: before copies fixtures from the test directory into the cleanroom data
+  directory with await ctx.copyFileToDataDir(src, dest).
+- Inspection: after runs before cleanup. ctx.result.ran indicates launch;
+  ctx.result.passed is the initial outcome. Use await ctx.readLog() for Factorio's
+  log, ctx.readStdout() for captured stdout, and await ctx.readScriptOutput(file)
+  for files your Lua test writes under script-output. Files may be absent on failure.
+- Decisions: return undefined to preserve the outcome, {passed: false} to reject,
+  or {passed: true} to accept a Factorio failure. Throwing/rejecting fails the test;
+  overrides cannot hide preparation, hook, or cleanup errors.
+
+\`\`\`js
+// hooks.mjs; Lua must write script-output/result.txt.
+export async function before(ctx) {
+  await ctx.copyFileToDataDir('blueprint-storage-2.dat', 'blueprint-storage-2.dat');
+}
+export async function after(ctx) {
+  if (!ctx.result.ran) return;
+  const report = await ctx.readScriptOutput('result.txt');
+  if (report.trim() !== 'PASS') return { passed: false };
+}
+\`\`\`
+
+Use these documented context methods; testing internals are unstable regardless
+of semver. Never log to stdout (it corrupts TAP); use stderr. Inspect artifacts
+before cleanup removes them.
 
 ## Test design and pitfalls
 - Assert observable behavior and edge cases, not just startup. Arrange needed
