@@ -51,6 +51,23 @@ function mockSpawn(t, implementation) {
   return mock;
 }
 
+function trackCleanrooms(t) {
+  const writePaths = [];
+  const setup = Cleanroom.prototype.setup;
+  t.mock.method(Cleanroom.prototype, "setup", async function () {
+    await setup.call(this);
+    writePaths.push(this.factorio.write_data_path);
+  });
+  return writePaths;
+}
+
+async function assertCleanroomsRemoved(writePaths) {
+  assert.ok(writePaths.length > 0);
+  for (const writePath of writePaths) {
+    await assert.rejects(lstat(writePath), { code: "ENOENT" });
+  }
+}
+
 async function factorioInstall(root) {
   const install = join(root, "install");
   const binary = join(install, "bin", "x64", "factorio.exe");
@@ -230,12 +247,43 @@ test("rejects scenario globs in ZIP mods but runs exact scenario names", async (
   assert.deepEqual(args.slice(0, 2), ["--test-scenario", "zipmod/alpha"]);
 });
 
-test("control.lua overrides scenario and save and cleanroom is removed on failure", async (t) => {
+test("rejects control.lua combined with scenario or save before launching Factorio", async (t) => {
+  for (const spec of [
+    { scenario: "missing/test" },
+    { save: "missing.zip" },
+    { scenario: "missing/test", save: "missing.zip" },
+  ]) {
+    await t.test(JSON.stringify(spec), async (t) => {
+      const { root, base } = await fixture(t);
+      const folder = await testFolder(root, "suite", "conflict", spec, "");
+      const diagnostic = /Cannot specify scenario or save.*test\.json.*control\.lua/;
+      await assert.rejects(
+        new Tests(root, [], base).expand(
+          folder, "conflict", "suite", spec, join(folder, "control.lua"),
+        ),
+        (error) => {
+          assert.match(error.message, diagnostic);
+          assert.ok(error.message.includes(join(folder, "test.json")));
+          return true;
+        },
+      );
+      const run = t.mock.method(FactorioInstance.prototype, "run");
+      const collected = await collectTests(base, root);
+      assert.equal(collected.tests.length, 0);
+      const tap = await text(Readable.from(collected.runAll(1)));
+      assert.match(tap, /^not ok 1 - suite \/ conflict$/m);
+      assert.match(tap, diagnostic);
+      assert.equal(run.mock.callCount(), 0);
+    });
+  }
+});
+
+test("control.lua creates a temporary scenario and cleanroom is removed on failure", async (t) => {
   const { root, base } = await fixture(t);
   const folder = await testFolder(root, "suite", "control", {}, "script.finish_test(true)");
-  const [item] = await new Tests(root, [], base).expand(
-    folder, "control", "suite", { save: "missing", scenario: "missing/*" }, join(folder, "control.lua"),
-  );
+  const collected = await collectTests(base, root);
+  assert.equal(collected.tests.length, 1);
+  const [item] = collected.tests;
   assert.equal(item.name, "suite / control");
   assert.equal(item.scenario, undefined);
   assert.equal(item.scenario_mod, undefined);
@@ -277,13 +325,13 @@ test("parallel saves settle before hooks and cleanup, retaining all failures", a
     await t.test(settingsFail ? "multiple failures" : "single failure", async (t) => {
       const { root, base } = await fixture(t);
       const folder = await testFolder(root, "suite", "parallel saves", {}, "");
+      const writePaths = trackCleanrooms(t);
       await writeHooks(folder, `
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-export async function after({ test, cleanroom }) {
-  assert.equal(await readFile(join(cleanroom.factorio.mods_dir.path, 'saved.txt'), 'utf8'), 'finished');
-  await writeFile(join(test.path, 'after.txt'), 'checked');
+import { writeFile } from 'node:fs/promises';
+export async function after(ctx) {
+  assert.equal(await ctx.readScriptOutput('saved.txt'), 'finished');
+  await writeFile(${JSON.stringify(join(folder, "after.txt"))}, 'checked');
 }
 `);
       const listError = new Error("mod list write failed");
@@ -305,7 +353,8 @@ export async function after({ test, cleanroom }) {
         savingSettings = (async () => {
           await gate;
           await save.call(this);
-          await writeFile(join(dirname(this.path), "saved.txt"), "finished");
+          await mkdir(join(writePaths[0], "script-output"));
+          await writeFile(join(writePaths[0], "script-output", "saved.txt"), "finished");
           finished = true;
           if (settingsFail) throw settingsError;
         })();
@@ -352,32 +401,27 @@ test("loads .mjs hooks once without package.json and awaits each concurrent expa
   const folder = await testFolder(root, "suite", "hooked saves", { save: "*.zip" });
   await writeFile(join(folder, "a.zip"), "");
   await writeFile(join(folder, "b.zip"), "");
+  await writeFile(join(folder, "input.txt"), "prepared");
   await writeHooks(folder, `
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 export const contexts = [];
 export const events = [];
 export let release;
 const gate = new Promise((resolve) => { release = resolve; });
 export async function before(context) {
   contexts.push(context);
+  const id = contexts.length;
   if (contexts.length === 2) release();
   await gate;
-  const { test, cleanroom } = context;
-  assert.equal(test.suite, 'suite');
-  assert.equal(test.spec.save, '*.zip');
-  assert.ok(test.save.endsWith('.zip'));
-  await readFile(join(cleanroom.factorio.mods_dir.path, 'mod-list.json'));
-  await writeFile(join(cleanroom.factorio.write_data_path, 'input.txt'), test.name);
-  events.push([test.name, 'before']);
+  await context.copyFileToDataDir('input.txt', 'input-' + id + '.txt');
+  events.push([id, 'before']);
 }
-export async function after({ test, cleanroom, result }) {
-  assert.equal(result.passed, true);
-  assert.equal(result.stdout, test.name);
-  assert.equal(result.error, undefined);
-  await writeFile(join(cleanroom.factorio.write_data_path, 'checked.txt'), test.name);
-  events.push([test.name, 'after']);
+export async function after(context) {
+  assert.equal(context.result.ran, true);
+  assert.equal(context.result.passed, true);
+  const id = Number(context.readStdout());
+  await new Promise(resolve => setImmediate(resolve));
+  events.push([id, 'after']);
 }
 `);
   const hooksPath = join(folder, "hooks.mjs");
@@ -396,10 +440,12 @@ export async function after({ test, cleanroom, result }) {
   });
   const modDirs = [];
   t.mock.method(FactorioInstance.prototype, "run", async function () {
-    const name = await readFile(join(this.write_data_path, "input.txt"), "utf8");
+    const input = (await fsp.readdir(this.write_data_path)).find(name => /^input-\d+\.txt$/.test(name));
+    const id = Number(/^input-(\d+)\.txt$/.exec(input)[1]);
+    assert.equal(await readFile(join(this.write_data_path, input), "utf8"), "prepared");
     modDirs.push(this.getModsPath());
-    hooks.events.push([name, "run"]);
-    return { stdout: name, stderr: "", exitCode: 0 };
+    hooks.events.push([id, "run"]);
+    return { stdout: String(id) };
   });
   const collected = await collectTests(base, root);
   assert.equal(hookLookups, 1);
@@ -409,9 +455,10 @@ export async function after({ test, cleanroom, result }) {
   assert.equal((tap.match(/^ok /gm) ?? []).length, 2, tap);
   assert.equal(hooks.contexts.length, 2);
   assert.ok(hooks.contexts.every((context) => context instanceof BeforeHookContext));
-  assert.notEqual(hooks.contexts[0].cleanroom, hooks.contexts[1].cleanroom);
-  for (const item of collected.tests) {
-    assert.deepEqual(hooks.events.filter(([name]) => name === item.name).map(([, event]) => event),
+  // Inspect internal identities only to verify per-run isolation.
+  assert.notEqual(hooks.contexts[0]._cleanroom, hooks.contexts[1]._cleanroom);
+  for (const id of [1, 2]) {
+    assert.deepEqual(hooks.events.filter(([runId]) => runId === id).map(([, event]) => event),
       ["before", "run", "after"]);
   }
   for (const directory of modDirs) {
@@ -439,18 +486,17 @@ test("direct Test runs use constructor callbacks without loading hook files", as
   const { root, base } = await fixture(t);
   const folder = await testFolder(root, "suite", "injected", {}, "");
   await writeHooks(folder, "throw new Error('This module must not be loaded');");
+  await writeFile(join(folder, "input.txt"), "prepared");
   const item = new Test(folder, "injected", "suite", {}, base,
     async (context) => {
       assert.ok(context instanceof BeforeHookContext);
-      const { cleanroom } = context;
-      await writeFile(join(cleanroom.factorio.write_data_path, "input.txt"), "prepared");
+      await context.copyFileToDataDir("input.txt");
     },
     async (context) => {
       assert.ok(context instanceof AfterHookContext);
-      const { test, result } = context;
-      assert.equal(test, item);
-      assert.equal(result.stdout, "prepared");
-      await writeFile(join(test.path, "after.txt"), "checked");
+      assert.equal(context.result.ran, true);
+      assert.equal(context.readStdout(), "prepared");
+      await writeFile(join(folder, "after.txt"), "checked");
       return { passed: false };
     });
   item.control_lua = join(folder, "control.lua");
@@ -479,11 +525,12 @@ test("normalizes stdout only when an after hook is present", async (t) => {
           return stdout;
         },
       }));
-      const after = hasAfter ? async ({ result }) => {
+      const after = hasAfter ? async (ctx) => {
+        const { result } = ctx;
         assert.equal(result.ran, true);
         assert.equal(result.timedOut, false);
         assert.equal(result.outputLimitExceeded, false);
-        assert.equal(result.stdout, expected);
+        assert.equal(ctx.readStdout(), expected);
         assert.equal("output" in result, false);
       } : undefined;
       const item = new Test(folder, "stdout", "suite", {}, base, async () => {}, after);
@@ -497,18 +544,32 @@ test("normalizes stdout only when an after hook is present", async (t) => {
 test("logfile read errors propagate without preventing cleanroom teardown", async (t) => {
   const { root, base } = await fixture(t);
   const folder = await testFolder(root, "suite", "missing-log", {}, "");
-  let writePath;
+  const writePaths = trackCleanrooms(t);
   const item = new Test(folder, "missing-log", "suite", {}, base, undefined,
     async (context) => {
-      writePath = context.cleanroom.factorio.write_data_path;
       await context.readLog();
     });
   item.control_lua = join(folder, "control.lua");
   t.mock.method(FactorioInstance.prototype, "run", async () => ({ stdout: "" }));
   await assert.rejects(item.run(), { code: "ENOENT" });
-  await assert.rejects(lstat(writePath), { code: "ENOENT" });
+  await assertCleanroomsRemoved(writePaths);
 });
 
+test("after context reads UTF-8 script-output files and rejects missing files", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "output", {}, "");
+  const cleanroom = new Cleanroom(base);
+  t.after(() => cleanroom.teardown());
+  await cleanroom.setup();
+  await mkdir(join(cleanroom.factorio.write_data_path, "script-output", "nested"), { recursive: true });
+  await writeFile(join(cleanroom.factorio.write_data_path, "script-output", "nested", "result.txt"), "result \u00e9");
+  const ctx = new AfterHookContext(new Test(folder, "output", "suite", {}, base), cleanroom, {
+    passed: true, ran: true, timedOut: false, outputLimitExceeded: false,
+  });
+  assert.equal(await ctx.readScriptOutput("nested/result.txt"), "result \u00e9");
+  assert.equal(ctx.readStdout(), undefined);
+  await assert.rejects(ctx.readScriptOutput("missing.txt"), { code: "ENOENT" });
+});
 test("Factorio launcher captures stdout and failure diagnostics", async (t) => {
   for (const exitCode of [0, 7]) {
     await t.test(`exit code ${exitCode}`, async (t) => {
@@ -565,16 +626,16 @@ test("per-test output caps preserve bounded prefixes and allow after overrides",
       const binary = await factorioInstall(root);
       const testsRoot = join(root, "tests");
       const folder = await testFolder(testsRoot, "suite", "capture", { maxOutputBytes: options.limit }, "");
+      const writePaths = trackCleanrooms(t);
       await writeHooks(folder, `
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-export async function after({ test, cleanroom, result }) {
-  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+export async function after(ctx) {
+  const { result } = ctx;
+  await writeFile(${JSON.stringify(join(folder, "result.json"))}, JSON.stringify({
     passed: result.passed, ran: result.ran, timedOut: result.timedOut,
-    outputLimitExceeded: result.outputLimitExceeded, stdout: result.stdout,
+    outputLimitExceeded: result.outputLimitExceeded, stdout: ctx.readStdout(),
     stderr: result.error?.stderr ?? '', message: result.error?.message,
     errorLimitExceeded: result.error?.outputLimitExceeded,
-    writePath: cleanroom.factorio.write_data_path,
   }));
   ${options.override ? "return { passed: true };" : ""}
 }
@@ -614,7 +675,7 @@ export async function after({ test, cleanroom, result }) {
         assert.equal(report.stdout, options.stdout);
       }
       assert.ok(child.exitCode !== null || child.signalCode !== null);
-      await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
+      await assertCleanroomsRemoved(writePaths);
     });
   }
 });
@@ -641,21 +702,22 @@ test("API subprocess timeouts preserve output, run hooks, and permit overrides",
       const binary = await factorioInstall(root);
       const testsRoot = join(root, "tests");
       const folder = await testFolder(testsRoot, "suite", "timeout", {}, "");
+      const writePaths = trackCleanrooms(t);
       await writeHooks(folder, `
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 export async function before() {
   await new Promise(resolve => setTimeout(resolve, 600));
 }
-export async function after({ test, cleanroom, result }) {
+export async function after(ctx) {
+  const { result } = ctx;
   await new Promise(resolve => setTimeout(resolve, 600));
-  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+  await writeFile(${JSON.stringify(join(folder, "result.json"))}, JSON.stringify({
     ...result,
+    stdout: ctx.readStdout(),
     error: result.error && {
       message: result.error.message, stderr: result.error.stderr,
       timedOut: result.error.timedOut,
     },
-    writePath: cleanroom.factorio.write_data_path,
   }));
   ${mode === "override" ? "return { passed: true };" : ""}
 }
@@ -692,7 +754,7 @@ export async function after({ test, cleanroom, result }) {
         assert.ok(elapsed < 4000, `subprocess did not terminate promptly: ${elapsed}ms`);
       }
       assert.ok(child.exitCode !== null || child.signalCode !== null);
-      await assert.rejects(lstat(result.writePath), { code: "ENOENT" });
+      await assertCleanroomsRemoved(writePaths);
     });
   }
 });
@@ -702,15 +764,16 @@ test("API cancellation kills active children and does not schedule queued tests"
   const binary = await factorioInstall(root);
   const testsRoot = join(root, "tests");
   const controller = new AbortController();
+  const writePaths = trackCleanrooms(t);
   for (const name of ["a", "b", "c"]) {
     const folder = await testFolder(testsRoot, "suite", name, {}, "");
     await writeHooks(folder, `
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-export async function after({ test, cleanroom, result }) {
-  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+export async function after(ctx) {
+  const { result } = ctx;
+  await writeFile(${JSON.stringify(join(folder, "result.json"))}, JSON.stringify({
     passed: result.passed, ran: result.ran, timedOut: result.timedOut,
-    stdout: result.stdout, writePath: cleanroom.factorio.write_data_path,
+    stdout: ctx.readStdout(),
   }));
   return { passed: true };
 }
@@ -741,8 +804,8 @@ export async function after({ test, cleanroom, result }) {
     assert.equal(report.passed, false);
     assert.equal(report.timedOut, false);
     assert.equal(report.stdout, "ready");
-    await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
   }
+  await assertCleanroomsRemoved(writePaths);
   await assert.rejects(lstat(join(testsRoot, "suite", "c", "result.json")), { code: "ENOENT" });
 });
 
@@ -750,16 +813,15 @@ test("cancelling one API run leaves concurrent runs and process signal handlers 
   const { root } = await fixture(t);
   const binary = await factorioInstall(root);
   const testsRoot = join(root, "tests");
+  const writePaths = trackCleanrooms(t);
   await testFolder(testsRoot, "suite", "cancel", { arg: "cancel" }, "");
   await testFolder(testsRoot, "suite", "keep", { arg: "keep" }, "");
   const controller = new AbortController();
   const listeners = ["SIGINT", "SIGTERM"].map(signal => process.listenerCount(signal));
   const nativeSpawn = childProcess.spawn;
   const children = new Map();
-  const cleanrooms = [];
   mockSpawn(t, (file, args, options) => {
     const name = args[args.indexOf("--test-arg") + 1];
-    cleanrooms.push(dirname(args[args.indexOf("--config") + 1]));
     const child = nativeSpawn(process.execPath, ["-e", `
       process.stdout.write('ready\\n');
       setTimeout(() => process.exit(0), ${name === "keep" ? 500 : 5000});
@@ -784,7 +846,7 @@ test("cancelling one API run leaves concurrent runs and process signal handlers 
   assert.equal(children.get("keep").exitCode, 0);
   assert.ok(children.get("cancel").exitCode !== null || children.get("cancel").signalCode !== null);
   assert.deepEqual(["SIGINT", "SIGTERM"].map(signal => process.listenerCount(signal)), listeners);
-  for (const cleanroom of cleanrooms) await assert.rejects(lstat(cleanroom), { code: "ENOENT" });
+  await assertCleanroomsRemoved(writePaths);
 });
 
 test("breaking or destroying the TAP stream cancels an in-flight subprocess and awaits cleanup", { timeout: 10000 }, async (t) => {
@@ -793,15 +855,15 @@ test("breaking or destroying the TAP stream cancels an in-flight subprocess and 
       const { root } = await fixture(t);
       const binary = await factorioInstall(root);
       const testsRoot = join(root, "tests");
+      const writePaths = trackCleanrooms(t);
       for (const name of ["fast", "slow"]) {
         const folder = await testFolder(testsRoot, "suite", name, { arg: name }, "");
         await writeHooks(folder, `
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-export async function after({ test, cleanroom, result }) {
-  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+export async function after(ctx) {
+  const { result } = ctx;
+  await writeFile(${JSON.stringify(join(folder, "result.json"))}, JSON.stringify({
     passed: result.passed, ran: result.ran,
-    writePath: cleanroom.factorio.write_data_path,
   }));
 }
 `);
@@ -834,8 +896,8 @@ export async function after({ test, cleanroom, result }) {
         const report = JSON.parse(await readFile(join(testsRoot, "suite", name, "result.json"), "utf8"));
         assert.equal(report.ran, true);
         assert.equal(report.passed, name === "fast");
-        await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
       }
+      await assertCleanroomsRemoved(writePaths);
     });
   }
 });
@@ -845,12 +907,11 @@ test("cancellation before launch never spawns Factorio and still cleans up prepa
   const folder = await testFolder(root, "suite", "cancel", {}, "");
   const controller = new AbortController();
   let result;
-  let writePath;
+  const writePaths = trackCleanrooms(t);
   const item = new Test(folder, "cancel", "suite", {}, base,
     async () => controller.abort(new Error("cancel before launch")),
     async context => {
       result = context.result;
-      writePath = context.cleanroom.factorio.write_data_path;
       return { passed: true };
     });
   item.control_lua = join(folder, "control.lua");
@@ -859,7 +920,7 @@ test("cancellation before launch never spawns Factorio and still cleans up prepa
   assert.equal(run.mock.calls.length, 0);
   assert.equal(result.ran, false);
   assert.equal(result.timedOut, false);
-  await assert.rejects(lstat(writePath), { code: "ENOENT" });
+  await assertCleanroomsRemoved(writePaths);
   const cancelled = new AbortController();
   cancelled.abort(new Error("already cancelled"));
   await assert.rejects(text(factr({
@@ -875,11 +936,10 @@ test("CLI signals cancel children, stop scheduling, and retain cancellation exit
     const folder = await testFolder(testsRoot, "suite", name, {}, "");
     await writeHooks(folder, `
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-export async function after({ test, cleanroom, result }) {
-  await writeFile(join(test.path, 'result.json'), JSON.stringify({
+export async function after(ctx) {
+  const { result } = ctx;
+  await writeFile(${JSON.stringify(join(folder, "result.json"))}, JSON.stringify({
     ran: result.ran, passed: result.passed,
-    writePath: cleanroom.factorio.write_data_path,
   }));
   return { passed: true };
 }
@@ -890,6 +950,13 @@ export async function after({ test, cleanroom, result }) {
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { writeFileSync } from 'node:fs';
+import { Cleanroom } from ${JSON.stringify(new URL("../dist/cleanroom.js", import.meta.url).href)};
+const writePaths = [];
+const setup = Cleanroom.prototype.setup;
+Cleanroom.prototype.setup = async function () {
+  await setup.call(this);
+  writePaths.push(this.factorio.write_data_path);
+};
 const nativeSpawn = childProcess.spawn;
 let ready = 0, launched = 0, closed = 0;
 childProcess.spawn = (file, args, options) => {
@@ -907,7 +974,7 @@ childProcess.spawn = (file, args, options) => {
 };
 syncBuiltinESMExports();
 process.on('exit', () => writeFileSync(process.env.FACTR_CANCEL_REPORT,
-  JSON.stringify({ launched, closed })));
+  JSON.stringify({ launched, closed, writePaths })));
 `);
   const signals = [["SIGINT", 130], ["SIGTERM", 143]];
   if (process.platform === "win32") signals.push(["SIGBREAK", 149]);
@@ -925,13 +992,14 @@ process.on('exit', () => writeFileSync(process.env.FACTR_CANCEL_REPORT,
     assert.ifError(result.error);
     assert.equal(result.status, status, result.stdout + result.stderr);
     assert.match(result.stderr, new RegExp("cancelled by " + signal));
-    assert.deepEqual(JSON.parse(await readFile(reportPath, "utf8")), { launched: 2, closed: 2 });
+    const { writePaths, ...counts } = JSON.parse(await readFile(reportPath, "utf8"));
+    assert.deepEqual(counts, { launched: 2, closed: 2 });
     for (const name of ["a", "b"]) {
       const report = JSON.parse(await readFile(join(testsRoot, "suite", name, "result.json"), "utf8"));
       assert.equal(report.ran, true);
       assert.equal(report.passed, false);
-      await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
     }
+    await assertCleanroomsRemoved(writePaths);
     await assert.rejects(lstat(join(testsRoot, "suite", "c", "result.json")), { code: "ENOENT" });
   }
 });
@@ -951,11 +1019,10 @@ test("ran distinguishes spawn failures from signal termination even when after a
         });
       }
       let result;
-      let writePath;
+      const writePaths = trackCleanrooms(t);
       const item = new Test(folder, "launch", "suite", {}, base, undefined,
         async (context) => {
           result = context.result;
-          writePath = context.cleanroom.factorio.write_data_path;
           return { passed: true };
         });
       item.control_lua = join(folder, "control.lua");
@@ -965,7 +1032,7 @@ test("ran distinguishes spawn failures from signal termination even when after a
       assert.equal(result.passed, false);
       if (terminated) assert.equal(result.error.signal, "SIGTERM");
       else assert.equal(result.error.code, "ENOENT");
-      await assert.rejects(lstat(writePath), { code: "ENOENT" });
+      await assertCleanroomsRemoved(writePaths);
     });
   }
 });
@@ -974,18 +1041,17 @@ test("loads .mjs hooks beneath a CommonJS package", async (t) => {
   const { root, base } = await fixture(t);
   await writeFile(join(root, "package.json"), '{"type":"commonjs"}');
   const folder = await testFolder(root, "suite", "hooked", {}, "");
+  await writeFile(join(folder, "fixture.txt"), "ready");
   await writeHooks(folder, `
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-export async function before({ cleanroom }) {
-  await writeFile(join(cleanroom.factorio.write_data_path, 'fixture.txt'), 'ready');
+import { writeFile } from 'node:fs/promises';
+export async function before(ctx) {
+  await ctx.copyFileToDataDir('fixture.txt', 'fixture.txt');
 }
-export async function after({ test, cleanroom, result }) {
-  assert.equal(result.passed, true);
-  assert.equal(result.stdout, 'ready');
-  assert.equal(await readFile(join(cleanroom.factorio.write_data_path, 'fixture.txt'), 'utf8'), 'ready');
-  await writeFile(join(test.path, 'after.txt'), 'checked');
+export async function after(ctx) {
+  assert.equal(ctx.result.passed, true);
+  assert.equal(ctx.readStdout(), 'ready');
+  await writeFile(${JSON.stringify(join(folder, "after.txt"))}, 'checked');
 }
 `);
   t.mock.method(FactorioInstance.prototype, "run", async function () {
@@ -1016,21 +1082,21 @@ test("hooks can override Factorio results but cannot hide hook or cleanup errors
       const { root, base } = await fixture(t);
       const spec = options.preparationFails ? { configIni: { path: { "write-data": root } } } : {};
       const folder = await testFolder(root, "suite", "hooked", spec, "");
+      const writePaths = trackCleanrooms(t);
       await writeHooks(folder, `
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 ${options.afterOnly ? "" : `export async function before() {
   ${options.beforeFails ? "throw new Error('before failed');" : ""}
 }`}
-${options.beforeOnly ? "" : `export async function after({ test, cleanroom, result }) {
-  await writeFile(join(test.path, 'after.json'), JSON.stringify({
+${options.beforeOnly ? "" : `export async function after(ctx) {
+  const { result } = ctx;
+  await writeFile(${JSON.stringify(join(folder, "after.json"))}, JSON.stringify({
     passed: result.passed,
     ran: result.ran,
     timedOut: result.timedOut,
-    stdout: result.stdout,
+    stdout: ctx.readStdout(),
     outputPresent: 'output' in result,
     error: result.error && { message: result.error.message, exitCode: result.error.exitCode, stdout: result.error.stdout },
-    modDir: cleanroom.factorio.mods_dir.path,
   }));
   ${options.afterFails ? "throw new Error('after failed');" : `return ${options.override ?? "undefined"};`}
 }`}
@@ -1070,8 +1136,8 @@ ${options.beforeOnly ? "" : `export async function after({ test, cleanroom, resu
           assert.equal(result.error.exitCode, 1);
           if (!options.binaryStdout) assert.equal(result.error.stdout, "Factorio output");
         }
-        await assert.rejects(lstat(result.modDir), { code: "ENOENT" });
       }
+      await assertCleanroomsRemoved(writePaths);
       if (modDir) await assert.rejects(lstat(modDir), { code: "ENOENT" });
       if (options.factorioFails && options.afterFails) {
         assert.match(tap, /Command failed with exit code 1/);
@@ -1352,6 +1418,7 @@ test("wall-clock timeout terminates real Factorio and runs after before cleanup"
 }, async (t) => {
   const { root } = await fixture(t);
   const testsRoot = join(root, "tests");
+  const writePaths = trackCleanrooms(t);
   const folder = await testFolder(testsRoot, "suite", "timeout", { ticks: 2147483647 },
     `local logged = false
     script.on_event(defines.events.on_tick, function()
@@ -1363,14 +1430,12 @@ test("wall-clock timeout terminates real Factorio and runs after before cleanup"
   await writeHooks(folder, `
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 export async function after(context) {
   assert.equal(context.result.ran, true);
   assert.equal(context.result.passed, false);
   assert.equal(context.result.timedOut, true);
   assert.ok((await context.readLog()).includes('factr-real-timeout'));
-  await writeFile(join(context.test.path, 'write-path.txt'),
-    context.cleanroom.factorio.write_data_path);
+  await writeFile(${JSON.stringify(join(folder, "after.txt"))}, 'checked');
 }
 `);
   const tap = await text(factr({
@@ -1379,7 +1444,8 @@ export async function after(context) {
   }).tap);
   assert.match(tap, /^not ok 1 /m);
   assert.match(tap, /timed out after 5000 milliseconds/);
-  await assert.rejects(lstat(await readFile(join(folder, "write-path.txt"), "utf8")), { code: "ENOENT" });
+  assert.equal(await readFile(join(folder, "after.txt"), "utf8"), "checked");
+  await assertCleanroomsRemoved(writePaths);
 });
 
 test("CLI runs real Factorio and reports pass, failure and filters", {
@@ -1437,41 +1503,44 @@ test("CLI runs real Factorio and reports pass, failure and filters", {
   assert.match(dev.stdout, /total:\s+1/);
 });
 
-test("real Factorio exposes log and print output to after hooks", {
+test("real Factorio exposes log, stdout, and script-output to after hooks", {
   skip: !process.env.FACTR_INTEGRATION_FACTORIO,
   timeout: 120000,
 }, async (t) => {
   const { root } = await fixture(t);
   const testsRoot = join(root, "tests");
+  const writePaths = trackCleanrooms(t);
   for (const name of ["pass", "fail"]) {
     const folder = await testFolder(testsRoot, "hooks", name, { ticks: 120, arg: name },
       `script.on_event(defines.events.on_tick, function()
         log("factr-hook-log-" .. script.test_arg)
         print("factr-hook-print-" .. script.test_arg)
+        helpers.write_file("lua-test-output.txt", "result-" .. script.test_arg, false)
         script.finish_test(script.test_arg == "pass")
       end)`);
     await writeHooks(folder, `
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 export async function after(context) {
-  const { test, cleanroom, result } = context;
+  const { result } = context;
   const log = await context.readLog();
-  const logMarker = 'factr-hook-log-' + test.spec.arg;
-  const printMarker = 'factr-hook-print-' + test.spec.arg;
+  const stdout = context.readStdout();
+  const scriptOutput = await context.readScriptOutput('lua-test-output.txt');
+  const logMarker = ${JSON.stringify("factr-hook-log-" + name)};
+  const printMarker = ${JSON.stringify("factr-hook-print-" + name)};
   assert.equal(result.ran, true);
-  assert.equal(typeof result.stdout, 'string');
-  assert.ok(result.stdout.includes(logMarker), result.stdout);
-  assert.ok(result.stdout.includes(printMarker), result.stdout);
+  assert.equal(typeof stdout, 'string');
+  assert.ok(stdout.includes(logMarker), stdout);
+  assert.ok(stdout.includes(printMarker), stdout);
   assert.ok(log.includes(logMarker), log);
   assert.equal(log.includes(printMarker), false, log);
-  assert.equal('output' in result, false);
-  await writeFile(join(test.path, 'hook-result.json'), JSON.stringify({
+  assert.equal(scriptOutput, ${JSON.stringify("result-" + name)});
+  await writeFile(${JSON.stringify(join(folder, "hook-result.json"))}, JSON.stringify({
     passed: result.passed,
     ran: result.ran,
-    stdout: result.stdout,
+    stdout,
     log,
-    writePath: cleanroom.factorio.write_data_path,
+    scriptOutput,
   }));
 }
 `);
@@ -1482,10 +1551,11 @@ export async function after(context) {
   assert.match(tap, /^ok \d+ - hooks \/ pass$/m);
   assert.match(tap, /^not ok \d+ - hooks \/ fail$/m);
   assert.match(tap, /\n1\.\.2\n$/);
-  const reports = await Promise.all(["pass", "fail"].map(async (name) => {
+  await Promise.all(["pass", "fail"].map(async (name) => {
     const report = JSON.parse(await readFile(join(testsRoot, "hooks", name, "hook-result.json"), "utf8"));
     assert.equal(report.passed, name === "pass");
     assert.equal(report.ran, true);
+    assert.equal(report.scriptOutput, "result-" + name);
     assert.ok(report.stdout.includes(`factr-hook-log-${name}`));
     assert.ok(report.stdout.includes(`factr-hook-print-${name}`));
     assert.ok(report.log.includes(`factr-hook-log-${name}`));
@@ -1495,10 +1565,9 @@ export async function after(context) {
       assert.equal(output.includes(`factr-hook-log-${other}`), false);
       assert.equal(output.includes(`factr-hook-print-${other}`), false);
     }
-    await assert.rejects(lstat(report.writePath), { code: "ENOENT" });
-    return report;
   }));
-  assert.notEqual(reports[0].writePath, reports[1].writePath);
+  assert.equal(new Set(writePaths).size, 2);
+  await assertCleanroomsRemoved(writePaths);
 });
 
 test("real Factorio runs a mod scenario and a generated save", {

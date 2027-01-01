@@ -90,7 +90,7 @@ async function loadHooks(testPath: string): Promise<TestHooks> {
  * Anatomy of a Test:
  * - <path>/ - Root of the test. The final folder in this path is considered the test name.
  *   - test.json - Test specification. Required; designates this folder as a test.
- *   - control.lua - optional, if given, the test runs in a nonce mod and scenario with this as the scenario control script. Overrides scenario and save options.
+ *   - control.lua - optional, if given, the test runs in a nonce mod and scenario with this as the scenario control script. Cannot be combined with scenario or save options.
  *   - hooks.mjs - optional before/after hooks, called once per resolved run.
  */
 export class Test {
@@ -386,6 +386,14 @@ export class Tests {
     spec: TestSpec,
     control_lua?: string,
   ): Promise<Test[]> {
+    if (
+      control_lua &&
+      (spec.scenario !== undefined || spec.save !== undefined)
+    ) {
+      throw new Error(
+        `Cannot specify scenario or save in ${path.join(test_path, 'test.json')} when control.lua is present`,
+      );
+    }
     const hooks = await loadHooks(test_path);
     const makeTest = () =>
       new Test(

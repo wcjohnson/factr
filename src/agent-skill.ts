@@ -55,8 +55,9 @@ end)
 \`\`\`
 
 ## Modes and configuration
-- control.lua overrides scenario/save; only that file is copied into a temporary
-  mod's scenario, not adjacent helpers/assets.
+- With control.lua, omit scenario and save from test.json; including either is an
+  error. Only control.lua is copied into a temporary mod's scenario, not adjacent
+  helpers/assets.
 - Otherwise set exactly one field: "scenario": "my-mod/test-*" matches directories
   in the installed mod's scenarios folder; "save": "saves/*.zip" matches files
   relative to the test directory. Each match runs separately. Scenario names are
