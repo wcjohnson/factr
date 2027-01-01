@@ -10,11 +10,9 @@ import { validateTimeout } from './util/spawn.ts';
 
 export { BeforeHookContext, AfterHookContext } from './hooks.ts';
 export type {
-  BeforeHookContext as TestHookContext,
-  AfterHookContext as TestAfterHookContext,
   BeforeHookResult,
   AfterHookResult,
-  TestResult as TestHookResult,
+  TestResult,
   TestHooks,
 } from './hooks.ts';
 
