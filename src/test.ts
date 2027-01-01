@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { inspect } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { Ajv, type ValidateFunction } from 'ajv';
+import { ExecaError } from 'execa';
 import type { FactorioInstanceModded } from './factorio/factorio-instance.ts';
 import { Cleanroom } from './cleanroom.ts';
 import { builtin_mods } from './factorio/mod-list.ts';
@@ -28,6 +29,12 @@ function tapName(name: string): string {
     .replaceAll('Bail out!', 'Bail out\\!')
     .replaceAll('\r', '\\r')
     .replaceAll('\n', '\\n');
+}
+
+function stdoutString(stdout: unknown): string {
+  return stdout instanceof Uint8Array
+    ? Buffer.from(stdout).toString('utf8')
+    : String(stdout);
 }
 
 /** Definition of the `test.json` format. */
@@ -230,9 +237,17 @@ export class Test {
         await this.before?.(context);
         runStarted = true;
         const output = await factorio.run(args);
-        result = { passed: true, output };
+        result = { passed: true };
+        if (this.after) {
+          const { stdout } = output;
+          if (stdout !== undefined) result.stdout = stdoutString(stdout);
+        }
       } catch (error) {
         result = { passed: false, error };
+        if (this.after && runStarted && error instanceof ExecaError) {
+          const { stdout } = error;
+          if (stdout !== undefined) result.stdout = stdoutString(stdout);
+        }
       }
       try {
         const override: unknown = await this.after?.(

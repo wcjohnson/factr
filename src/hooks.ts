@@ -1,10 +1,11 @@
 import type { Cleanroom } from './cleanroom.ts';
-import type { FactorioInstanceModded } from './factorio/factorio-instance.ts';
 import type { Test } from './test.ts';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 export interface TestResult {
   passed: boolean;
-  output?: Awaited<ReturnType<FactorioInstanceModded['run']>>;
+  stdout?: string;
   error?: unknown;
 }
 
@@ -29,6 +30,13 @@ export class AfterHookContext extends HookContext {
   constructor(test: Test, cleanroom: Cleanroom, result: TestResult) {
     super(test, cleanroom);
     this.result = { ...result };
+  }
+
+  readLog(): Promise<string> {
+    return readFile(
+      join(this.cleanroom.factorio.write_data_path, 'factorio-current.log'),
+      'utf8',
+    );
   }
 }
 
