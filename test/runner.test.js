@@ -1357,6 +1357,14 @@ test("reports failures and safely formats names across repeated TAP runs", async
   }
 });
 
+test("formats failure diagnostics as a TAP fail body", async () => {
+  const tests = new Tests("", [
+    { name: "failed", run: async () => { throw { code: 7 }; } },
+  ], {});
+  const tap = await text(Readable.from(tests.runAll()));
+  assert.equal(tap, 'TAP version 13\nnot ok 1 - failed\n  ---\n  operator: fail\n  stack: "{ code: 7 }"\n  ...\n# tests completed\n1..1\n');
+});
+
 test("API streams results before the remaining Factorio runs complete", { timeout: 5000 }, async (t) => {
   const { root } = await fixture(t);
   const binary = await factorioInstall(root);

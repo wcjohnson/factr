@@ -549,6 +549,9 @@ export class Tests {
         return { index, name: task.name, passed: false, error };
       }
     }
+    function generateErrorOutput(result: Awaited<ReturnType<typeof run>>) {
+      return `  stack: ${JSON.stringify(inspect(result.error, { depth: 6 }))}\n`;
+    }
     const running = new Map<number, ReturnType<typeof run>>();
     const start = () => {
       const index = next++;
@@ -567,7 +570,7 @@ export class Tests {
         if (!runSignal.aborted && next < tasks.length) start();
         let output = `${result.passed ? 'ok' : 'not ok'} ${++completed} - ${tapName(result.name)}\n`;
         if (!result.passed) {
-          output += `  ---\n  operator: fail\n  stack: ${JSON.stringify(inspect(result.error, { depth: 6 }))}\n  ...\n`;
+          output += `  ---\n  operator: fail\n${generateErrorOutput(result)}  ...\n`;
         }
         yield `${output}# tests completed\n`;
       }
