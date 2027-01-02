@@ -84,6 +84,11 @@ async function loadHooks(testPath: string): Promise<TestHooks> {
   return hooks;
 }
 
+/** Generate a TAP YAML error body for a failed test result. */
+function generateErrorOutput(result: TestResult) {
+  return `  stack: ${JSON.stringify(inspect(result.error, { depth: 6 }))}\n`;
+}
+
 /**
  * Represents a single run of Factorio with resolved scenario or save parameters.
  *
@@ -568,9 +573,7 @@ export class Tests {
         };
       }
     }
-    function generateErrorOutput(result: Awaited<ReturnType<typeof run>>) {
-      return `  stack: ${JSON.stringify(inspect(result.error, { depth: 6 }))}\n`;
-    }
+
     const running = new Map<number, ReturnType<typeof run>>();
     const start = () => {
       const index = next++;
