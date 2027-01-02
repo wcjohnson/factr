@@ -45,5 +45,6 @@ Requires Node.js 22.18 or newer.
   platform-specific skips still apply.
 - Real Factorio integration tests are opt-in: set `FACTR_INTEGRATION_FACTORIO`
   to the executable path before running `test/runner.test.js`.
-- Use `npm run dev -- <args>` for local CLI checks. Release scripts publish to
-  npm; do not run them unless explicitly requested.
+- Use `npm run dev -- <args>` for local CLI checks. Release scripts create a
+  version commit and tag; do not run them unless explicitly requested. Pushing
+  a version tag triggers npm publishing.
