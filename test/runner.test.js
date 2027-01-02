@@ -1409,6 +1409,46 @@ FactorioInstance.prototype.run = async function (args, onSpawn) {
   }
 });
 
+test("CLI fails when FUnit reports a Lua error alongside a passing test", async (t) => {
+  const { root } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  const folder = await testFolder(testsRoot, "suite", "funit", {}, "");
+  const binary = await factorioInstall(root);
+  await writeHooks(folder, "export async function after(ctx) { return ctx.toFUnitTests(); }");
+  const preload = join(root, "mock-funit.mjs");
+  await writeFile(preload, `
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { FactorioInstance } from ${JSON.stringify(new URL("../dist/factorio/factorio-instance.js", import.meta.url).href)};
+FactorioInstance.prototype.run = async function (args, onSpawn) {
+  onSpawn?.();
+  const output = join(this.write_data_path, 'script-output');
+  await mkdir(output);
+  await writeFile(join(output, 'funit-report-suite.json'), JSON.stringify({
+    results: { tests: [
+      { name: 'passed', status: 'passed' },
+      { name: 'lua error', status: 'error', message: 'Lua exception', trace: 'test.lua:42' },
+    ] },
+  }));
+  throw new Error('Factorio failed');
+};
+`);
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  for (const format of ["tap", "spec"]) {
+    const result = spawnSync(process.execPath, [
+      "--import", pathToFileURL(preload).href, cli,
+      "--factorio-path", binary, "--tests-path", testsRoot, "--output", format,
+    ], { encoding: "utf8", timeout: 15000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /funit-report-suite\.json\/passed/);
+    assert.match(result.stdout, /funit-report-suite\.json\/lua error/);
+    assert.match(result.stdout, /Lua exception/);
+    assert.match(result.stdout, /test\.lua:42/);
+    assert.equal(result.stderr, "");
+  }
+});
+
 test("reports invalid hook modules rather than ignoring them", async (t) => {
   const { root, base } = await fixture(t);
   const invalid = await testFolder(root, "suite", "invalid export", {}, "");

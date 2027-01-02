@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import test from "node:test";
 import { readFUnitReports } from "../dist/funit.js";
+import { AfterHookContext } from "../dist/hooks.js";
 import { Tests } from "../dist/test.js";
 
 async function fixture(t) {
@@ -86,6 +87,42 @@ test("prefixes result names and distinguishes identical tests from different rep
   ]);
 });
 
+test("FUnit Lua errors remain failures when replacing a failed run", async (t) => {
+  const root = await fixture(t);
+  const output = join(root, "script-output");
+  await mkdir(output);
+  await writeFile(join(output, "funit-report-suite.json"), report([
+    { name: "passed", status: "passed", duration: 0 },
+    { name: "lua error", status: "error", rawStatus: "error", duration: 1,
+      message: "attempt to index nil", trace: "at test.lua:42", stdout: ["before error"] },
+    { name: "error without details", status: "error", duration: 0 },
+  ]));
+  const parent = { name: "suite/test", passed: false, ran: true };
+  const ctx = new AfterHookContext(null, { factorio: { write_data_path: root } }, parent);
+  const replacement = await ctx.toFUnitTests();
+  assert.deepEqual(replacement.replaceWith.map(({ name, passed, ran }) => ({ name, passed, ran })), [
+    { name: "suite/test/funit-report-suite.json/passed", passed: true, ran: true },
+    { name: "suite/test/funit-report-suite.json/lua error", passed: false, ran: true },
+    { name: "suite/test/funit-report-suite.json/error without details", passed: false, ran: true },
+  ]);
+  assert.equal(replacement.replaceWith[1].stdout, "before error");
+  assert.equal(replacement.replaceWith[1].error.message, "attempt to index nil");
+  assert.match(replacement.replaceWith[1].error.stack, /attempt to index nil\nat test\.lua:42/);
+  assert.match(replacement.replaceWith[2].error.message, /error without details/);
+
+  const tests = new Tests("", [{
+    name: parent.name,
+    run: async () => ({ ...parent, ...replacement }),
+  }], {});
+  const tap = await text(Readable.from(tests.runAll()));
+  assert.match(tap, /^ok 1 - suite\/test\/funit-report-suite\.json\/passed$/m);
+  assert.match(tap, /^not ok 2 - suite\/test\/funit-report-suite\.json\/lua error$/m);
+  assert.match(tap, /attempt to index nil/);
+  assert.match(tap, /test\.lua:42/);
+  assert.match(tap, /^not ok 3 - suite\/test\/funit-report-suite\.json\/error without details$/m);
+  assert.match(tap, /\n1\.\.3\n$/);
+});
+
 test("returns no results when no matching reports exist", async (t) => {
   const root = await fixture(t);
   await writeFile(join(root, "report.json"), "{}");
@@ -131,6 +168,8 @@ test("wraps decoding errors and missing required fields with their path", async 
     report([{ status: "passed", duration: 0 }]),
     report([{ name: "bad", duration: 0 }]),
     report([{ name: "bad", status: "failed", message: 42, duration: 0 }]),
+    report([{ name: "bad", status: "error", message: 42, duration: 0 }]),
+    report([{ name: "bad", status: "error", trace: 42, duration: 0 }]),
     report([{ name: "bad", status: "passed", stdout: ["line", 42], duration: 0 }]),
   ]) {
     await writeFile(filename, contents);

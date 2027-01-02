@@ -8,7 +8,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Read FUnit reports, naming results `[prefix/]report-filename/test-name`.
- * Skipped tests pass; pending and other tests are omitted.
+ * Failed tests and errors fail; skipped tests pass. Other statuses are omitted.
  */
 export async function readFUnitReports(
   reportsPath: string,
@@ -62,13 +62,14 @@ export async function readFUnitReports(
         if (
           test.status !== 'passed' &&
           test.status !== 'failed' &&
+          test.status !== 'error' &&
           test.status !== 'skipped'
         ) {
           continue;
         }
         const result: TestResult = {
           name: `${namePrefix ? `${namePrefix}/` : ''}${file}/${test.name}`,
-          passed: test.status !== 'failed',
+          passed: test.status !== 'failed' && test.status !== 'error',
           ran: true,
         };
         for (const stream of ['stdout', 'stderr'] as const) {
@@ -83,7 +84,7 @@ export async function readFUnitReports(
             result[stream] = output.join('\n');
           }
         }
-        if (test.status === 'failed') {
+        if (!result.passed) {
           if (
             (test.message !== undefined && typeof test.message !== 'string') ||
             (test.trace !== undefined && typeof test.trace !== 'string')
