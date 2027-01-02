@@ -90,8 +90,9 @@ export async function after(ctx) {
 }
 \`\`\`
 An absent output directory, invalid report, or zero total results fails the hook;
-do not suppress those errors. FUnit cases use report-filename/test-name as their
-output names. Ensure the tick limit allows the suite to finish and write its report.
+do not suppress those errors. FUnit case names are
+parent-test-name/report-filename/funit-test-name. Ensure the tick limit allows
+the suite to finish and write its report.
 
 ## Modes and configuration
 - With control.lua, omit scenario and save from test.json; including either is an

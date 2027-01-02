@@ -65,7 +65,7 @@ export class AfterHookContext extends HookContext {
       this._cleanroom.factorio.write_data_path,
       'script-output',
     );
-    return await readFUnitReports(scriptOutputPath);
+    return await readFUnitReports(scriptOutputPath, this.result.name);
   }
 
   toFUnitTests(): Promise<{ replaceWith: TestResult[] }> {
