@@ -97,30 +97,63 @@ test("FUnit Lua errors remain failures when replacing a failed run", async (t) =
       message: "attempt to index nil", trace: "at test.lua:42", stdout: ["before error"] },
     { name: "error without details", status: "error", duration: 0 },
   ]));
-  const parent = { name: "suite/test", passed: false, ran: true };
+  const parent = { name: "suite/test", passed: false, ran: true, error: new Error("Factorio failed") };
   const ctx = new AfterHookContext(null, { factorio: { write_data_path: root } }, parent);
   const replacement = await ctx.toFUnitTests();
   assert.deepEqual(replacement.replaceWith.map(({ name, passed, ran }) => ({ name, passed, ran })), [
+    { name: "suite/test", passed: false, ran: true },
     { name: "suite/test/funit-report-suite.json/passed", passed: true, ran: true },
     { name: "suite/test/funit-report-suite.json/lua error", passed: false, ran: true },
     { name: "suite/test/funit-report-suite.json/error without details", passed: false, ran: true },
   ]);
-  assert.equal(replacement.replaceWith[1].stdout, "before error");
-  assert.equal(replacement.replaceWith[1].error.message, "attempt to index nil");
-  assert.match(replacement.replaceWith[1].error.stack, /attempt to index nil\nat test\.lua:42/);
-  assert.match(replacement.replaceWith[2].error.message, /error without details/);
+  assert.equal(replacement.replaceWith[0].error, parent.error);
+  assert.equal(replacement.replaceWith[2].stdout, "before error");
+  assert.equal(replacement.replaceWith[2].error.message, "attempt to index nil");
+  assert.match(replacement.replaceWith[2].error.stack, /attempt to index nil\nat test\.lua:42/);
+  assert.match(replacement.replaceWith[3].error.message, /error without details/);
 
   const tests = new Tests("", [{
     name: parent.name,
     run: async () => ({ ...parent, ...replacement }),
   }], {});
   const tap = await text(Readable.from(tests.runAll()));
-  assert.match(tap, /^ok 1 - suite\/test\/funit-report-suite\.json\/passed$/m);
-  assert.match(tap, /^not ok 2 - suite\/test\/funit-report-suite\.json\/lua error$/m);
+  assert.match(tap, /^not ok 1 - suite\/test$/m);
+  assert.match(tap, /Factorio failed/);
+  assert.match(tap, /^ok 2 - suite\/test\/funit-report-suite\.json\/passed$/m);
+  assert.match(tap, /^not ok 3 - suite\/test\/funit-report-suite\.json\/lua error$/m);
   assert.match(tap, /attempt to index nil/);
   assert.match(tap, /test\.lua:42/);
-  assert.match(tap, /^not ok 3 - suite\/test\/funit-report-suite\.json\/error without details$/m);
-  assert.match(tap, /\n1\.\.3\n$/);
+  assert.match(tap, /^not ok 4 - suite\/test\/funit-report-suite\.json\/error without details$/m);
+  assert.match(tap, /\n1\.\.4\n$/);
+});
+
+test("FUnit helper preserves process details and requires results after success", async (t) => {
+  const root = await fixture(t);
+  const output = join(root, "script-output");
+  const parent = {
+    name: "suite/test", passed: false, ran: true, timedOut: true,
+    outputLimitExceeded: true, stdout: "captured", error: new Error("timeout"),
+  };
+  const context = (result) => new AfterHookContext(null, { factorio: { write_data_path: root } }, result);
+  assert.deepEqual((await context(parent).toFUnitTests()).replaceWith, [parent]);
+  await assert.rejects(context({ ...parent, passed: true }).toFUnitTests(), /FUnit output directory doesn't exist/);
+
+  await mkdir(output);
+  assert.deepEqual((await context(parent).toFUnitTests()).replaceWith, [parent]);
+  await assert.rejects(context({ ...parent, passed: true }).toFUnitTests(), /FUnit reports contain no test results/);
+  await writeFile(join(output, "funit-report.json"), report([{ name: "pending", status: "pending" }]));
+  assert.deepEqual((await context(parent).toFUnitTests()).replaceWith, [parent]);
+  await assert.rejects(context({ ...parent, passed: true }).toFUnitTests(), /FUnit reports contain no test results/);
+
+  await writeFile(join(output, "funit-report.json"), report([{ name: "ok", status: "passed" }]));
+  assert.deepEqual((await context(parent).toFUnitTests()).replaceWith[0], parent);
+  const successful = await context({ ...parent, passed: true }).toFUnitTests();
+  assert.deepEqual(successful.replaceWith.map(({ name, passed }) => ({ name, passed })), [
+    { name: "suite/test/funit-report.json/ok", passed: true },
+  ]);
+  await writeFile(join(output, "funit-report.json"), "{");
+  await assert.rejects(context(parent).toFUnitTests(), /Failed to decode funit output/);
+  await assert.rejects(context({ ...parent, passed: true }).toFUnitTests(), /Failed to decode funit output/);
 });
 
 test("returns no results when no matching reports exist", async (t) => {

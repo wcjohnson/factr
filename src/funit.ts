@@ -6,6 +6,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export class FUnitOutputDirectoryNotFoundError extends Error {
+  constructor(cause: unknown) {
+    super("FUnit output directory doesn't exist", { cause });
+  }
+}
+
 /**
  * Read FUnit reports, naming results `[prefix/]report-filename/test-name`.
  * Failed tests and errors fail; skipped tests pass. Other statuses are omitted.
@@ -21,9 +27,7 @@ export async function readFUnitReports(
         'code' in error &&
         (error.code === 'ENOENT' || error.code === 'ENOTDIR')
       ) {
-        throw new Error("FUnit output directory doesn't exist", {
-          cause: error,
-        });
+        throw new FUnitOutputDirectoryNotFoundError(error);
       }
       throw error;
     },

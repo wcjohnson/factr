@@ -3,7 +3,10 @@ import type { Test } from './test.ts';
 import type { TestResult } from './result.ts';
 import { readFile, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { readFUnitReports } from './funit.ts';
+import {
+  FUnitOutputDirectoryNotFoundError,
+  readFUnitReports,
+} from './funit.ts';
 
 /** Base context for hook execution, providing access to the test and cleanroom environment */
 class HookContext {
@@ -68,10 +71,27 @@ export class AfterHookContext extends HookContext {
     return await readFUnitReports(scriptOutputPath, this.result.name);
   }
 
-  toFUnitTests(): Promise<{ replaceWith: TestResult[] }> {
-    return this.readFUnitReports().then((reports) => ({
-      replaceWith: reports,
-    }));
+  async toFUnitTests(): Promise<{ replaceWith: TestResult[] }> {
+    const { replaceWith: _replaceWith, ...parent } = this.result;
+    let reports: TestResult[];
+    try {
+      reports = await this.readFUnitReports();
+    } catch (error) {
+      if (
+        !this.result.passed &&
+        error instanceof FUnitOutputDirectoryNotFoundError
+      ) {
+        return { replaceWith: [parent] };
+      }
+      throw error;
+    }
+    if (reports.length === 0) {
+      if (!this.result.passed) return { replaceWith: [parent] };
+      throw new Error('FUnit reports contain no test results');
+    }
+    return {
+      replaceWith: this.result.passed ? reports : [parent, ...reports],
+    };
   }
 }
 

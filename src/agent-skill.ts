@@ -89,10 +89,10 @@ export async function after(ctx) {
   return ctx.toFUnitTests();
 }
 \`\`\`
-An absent output directory, invalid report, or zero total results fails the hook;
-do not suppress those errors. FUnit case names are
-parent-test-name/report-filename/funit-test-name. Ensure the tick limit allows
-the suite to finish and write its report.
+A failed Factorio run is also reported, or retained alone if no report is
+available. A successful run needs a valid, nonempty report; invalid reports
+fail the hook. FUnit case names are parent-test-name/report-filename/funit-test-name.
+Ensure the tick limit allows the suite to finish and write its report.
 
 ## Modes and configuration
 - With control.lua, omit scenario and save from test.json; including either is an

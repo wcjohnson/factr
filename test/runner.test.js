@@ -1449,6 +1449,80 @@ FactorioInstance.prototype.run = async function (args, onSpawn) {
   }
 });
 
+test("FUnit hook preserves Factorio failures and rejects missing or invalid reports", async (t) => {
+  const { root } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  const folder = await testFolder(testsRoot, "suite", "funit", {}, "");
+  const binary = await factorioInstall(root);
+  await writeHooks(folder, "export async function after(ctx) { return ctx.toFUnitTests(); }");
+  const preload = join(root, "mock-funit.mjs");
+  await writeFile(preload, `
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { FactorioInstance } from ${JSON.stringify(new URL("../dist/factorio/factorio-instance.js", import.meta.url).href)};
+FactorioInstance.prototype.run = async function (args, onSpawn) {
+  onSpawn?.();
+  const mode = process.env.FACTR_FUNIT_MODE;
+  const output = join(this.write_data_path, 'script-output');
+  if (!mode.endsWith('no-directory')) {
+    await mkdir(output);
+    if (!mode.endsWith('no-report')) {
+      const contents = mode.endsWith('invalid') ? '{' : JSON.stringify({
+        results: { tests: mode.endsWith('empty') ? [] : [{ name: 'passed', status: 'passed' }] },
+      });
+      await writeFile(join(output, 'funit-report-suite.json'), contents);
+    }
+  }
+  if (mode.startsWith('failed')) {
+    throw Object.assign(new Error('Factorio process failed'), { timedOut: true, stdout: 'captured output' });
+  }
+  return { stdout: '' };
+};
+`);
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  for (const mode of [
+    "success-report", "failed-report", "failed-no-directory", "failed-no-report",
+    "failed-empty", "failed-invalid", "success-no-directory", "success-no-report",
+    "success-empty", "success-invalid",
+  ]) {
+    await t.test(mode, async () => {
+      for (const format of ["tap", "spec"]) {
+        const result = spawnSync(process.execPath, [
+          "--import", pathToFileURL(preload).href, cli,
+          "--factorio-path", binary, "--tests-path", testsRoot, "--output", format,
+        ], {
+          encoding: "utf8", timeout: 15000,
+          env: { ...process.env, FACTR_FUNIT_MODE: mode },
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, mode === "success-report" ? 0 : 1, result.stdout + result.stderr);
+        assert.equal(result.stderr, "");
+        if (mode === "success-report" || mode === "failed-report") {
+          assert.match(result.stdout, /funit-report-suite\.json\/passed/);
+        }
+        if (mode.startsWith("failed")) {
+          assert.match(result.stdout, /Factorio process failed/);
+          assert.match(result.stdout, /timedOut/);
+          assert.match(result.stdout, /captured output/);
+        }
+        if (mode.endsWith("invalid")) assert.match(result.stdout, /Failed to decode funit output/);
+        if (mode.startsWith("success") && (mode.endsWith("empty") || mode.endsWith("no-report"))) {
+          assert.match(result.stdout, /FUnit reports contain no test results/);
+        }
+        if (format === "tap") {
+          if (mode === "failed-report") {
+            assert.match(result.stdout, /^not ok 1 - suite\/funit$/m);
+            assert.match(result.stdout, /^ok 2 - suite\/funit\/funit-report-suite\.json\/passed$/m);
+            assert.match(result.stdout, /\n1\.\.2\n$/);
+          } else {
+            assert.match(result.stdout, /\n1\.\.1\n$/);
+          }
+        }
+      }
+    });
+  }
+});
+
 test("reports invalid hook modules rather than ignoring them", async (t) => {
   const { root, base } = await fixture(t);
   const invalid = await testFolder(root, "suite", "invalid export", {}, "");
