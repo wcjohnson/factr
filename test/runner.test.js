@@ -1295,6 +1295,120 @@ ${options.beforeOnly ? "" : `export async function after(ctx) {
   }
 });
 
+test("after hooks can replace test results without hiding non-Factorio failures", async (t) => {
+  for (const options of [
+    { name: "replace failed Factorio run", factorioFails: true, suppressParent: true,
+      override: "{ replaceWith: [pass, { ...pass, name: 'child/fail', passed: false, error: new Error('child failed') }] }",
+      lines: [/^ok 1 - child\/pass$/m, /^not ok 2 - child\/fail$/m, /child failed/, /\n1\.\.2\n$/] },
+    { name: "accept failed Factorio run", factorioFails: true, suppressParent: true,
+      override: "{ replaceWith: [pass] }", lines: [/^ok 1 - child\/pass$/m, /\n1\.\.1\n$/] },
+    { name: "replace with passed override", override: "{ passed: false, replaceWith: [pass] }",
+      lines: [/^ok 1 - child\/pass$/m, /\n1\.\.1\n$/] },
+    { name: "before failure", beforeFails: true, override: "{ replaceWith: [pass] }",
+      lines: [/^not ok 1 - suite\/hooked$/m, /before failed/] },
+    { name: "cleanup failure", teardownFails: true, override: "{ replaceWith: [pass] }",
+      lines: [/^not ok 1 - suite\/hooked$/m, /teardown failed/] },
+    { name: "empty replacement", override: "{ replaceWith: [] }",
+      lines: [/^not ok 1 - suite\/hooked$/m, /replacement must be a non-empty array/] },
+    { name: "malformed replacement", override: "{ replaceWith: [{ ...pass, passed: 'false' }] }",
+      lines: [/^not ok 1 - suite\/hooked$/m, /Invalid replacement test result/] },
+    { name: "malformed replacement after Factorio failure", factorioFails: true,
+      override: "{ replaceWith: [{ ...pass, passed: 'false' }] }",
+      lines: [/^not ok 1 - suite\/hooked$/m, /Factorio failed/, /Invalid replacement test result/] },
+    { name: "invalid passed with replacement", override: "{ passed: 'yes', replaceWith: [pass] }",
+      lines: [/^not ok 1 - suite\/hooked$/m, /after must return/] },
+    { name: "circular replacement", circular: true,
+      lines: [/^not ok 1 - suite\/hooked$/m, /Circular test result replacement/] },
+  ]) {
+    await t.test(options.name, async (t) => {
+      const { root, base } = await fixture(t);
+      const folder = await testFolder(root, "suite", "hooked", {}, "");
+      const writePaths = trackCleanrooms(t);
+      await writeHooks(folder, `
+export async function before() {
+  ${options.beforeFails ? "throw new Error('before failed');" : ""}
+}
+export async function after(ctx) {
+  const pass = { ...ctx.result, name: 'child/pass', passed: true };
+  ${options.circular ? "pass.replaceWith = [pass]; return { replaceWith: [pass] };" : `return ${options.override};`}
+}
+`);
+      t.mock.method(FactorioInstance.prototype, "run", async (args, onSpawn) => {
+        onSpawn();
+        if (options.factorioFails) throw new Error("Factorio failed");
+        return { stdout: "" };
+      });
+      if (options.teardownFails) {
+        const teardown = Cleanroom.prototype.teardown;
+        t.mock.method(Cleanroom.prototype, "teardown", async function () {
+          await teardown.call(this);
+          throw new Error("teardown failed");
+        });
+      }
+      const collected = await collectTests(base, root);
+      if (options.name === "accept failed Factorio run") {
+        const result = await collected.tests[0].run();
+        assert.equal(result.passed, false);
+        assert.equal(result.error.message, "Factorio failed");
+        assert.equal(result.replaceWith[0].name, "child/pass");
+        assert.equal(result.replaceWith[0].passed, true);
+      }
+      const tap = await text(Readable.from(collected.runAll(1)));
+      for (const line of options.lines) assert.match(tap, line);
+      if (options.beforeFails || options.teardownFails) {
+        assert.doesNotMatch(tap, /child\/pass/);
+      }
+      if (options.suppressParent) {
+        assert.doesNotMatch(tap, /Factorio failed|^(?:not )?ok \d+ - suite\/hooked$/m);
+      }
+      await assertCleanroomsRemoved(writePaths);
+    });
+  }
+});
+
+test("CLI exit status follows replacement results from after hooks", async (t) => {
+  const { root } = await fixture(t);
+  const testsRoot = join(root, "tests");
+  const folder = await testFolder(testsRoot, "suite", "hooked", {}, "");
+  const binary = await factorioInstall(root);
+  await writeHooks(folder, `
+export async function after(ctx) {
+  const failed = process.env.FACTR_CHILD_FAIL === '1';
+  return { replaceWith: [
+    { ...ctx.result, name: 'child/first', passed: true },
+    { ...ctx.result, name: 'child/second', passed: !failed, error: failed ? new Error('child failed') : undefined },
+  ] };
+}
+`);
+  const preload = join(root, "mock-factorio.mjs");
+  await writeFile(preload, `
+import { FactorioInstance } from ${JSON.stringify(new URL("../dist/factorio/factorio-instance.js", import.meta.url).href)};
+FactorioInstance.prototype.run = async function (args, onSpawn) {
+  onSpawn?.();
+  return { stdout: '' };
+};
+`);
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  for (const format of ["tap", "spec"]) {
+    for (const failed of [false, true]) {
+      const result = spawnSync(process.execPath, [
+        "--import", pathToFileURL(preload).href, cli,
+        "--factorio-path", binary, "--tests-path", testsRoot, "--output", format,
+      ], {
+        encoding: "utf8", timeout: 15000,
+        env: { ...process.env, FACTR_CHILD_FAIL: failed ? "1" : "0" },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, failed ? 1 : 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /child\/first/);
+      assert.match(result.stdout, /child\/second/);
+      if (format === "tap") assert.match(result.stdout, /\n1\.\.2\n$/);
+      else assert.match(result.stdout, /total:\s+2/);
+      assert.equal(result.stderr, "");
+    }
+  }
+});
+
 test("reports invalid hook modules rather than ignoring them", async (t) => {
   const { root, base } = await fixture(t);
   const invalid = await testFolder(root, "suite", "invalid export", {}, "");

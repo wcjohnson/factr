@@ -97,6 +97,9 @@ no package.json is needed. Hooks run per resolved test.
 - Decisions: return undefined to preserve the outcome, {passed: false} to reject,
   or {passed: true} to accept a Factorio failure. Throwing/rejecting fails the test;
   overrides cannot hide preparation, hook, or cleanup errors.
+- Return {replaceWith: [{...ctx.result, name: ctx.result.name + '/part', passed: true}]}
+  to replace the original outcome with one or more complete TestResults. Lists may
+  be nested but must be nonempty and acyclic; each replacement controls its outcome.
 
 \`\`\`js
 // hooks.mjs; Lua must write script-output/result.txt.

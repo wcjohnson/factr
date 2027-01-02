@@ -17,6 +17,7 @@ import type { TestResult } from './result.ts';
 import {
   BeforeHookContext,
   AfterHookContext,
+  type AfterHookModifiedResult,
   type TestHooks,
 } from './hooks.ts';
 
@@ -95,22 +96,79 @@ interface TapOutput {
   diagnostic?: string;
 }
 
+function validateReplacements(
+  replacements: unknown,
+  name: string,
+): asserts replacements is TestResult[] {
+  const ancestors = new Set<object>();
+  const validate = (values: unknown, parentName: string) => {
+    if (!Array.isArray(values) || values.length === 0) {
+      throw new Error(
+        `Test result replacement must be a non-empty array: ${parentName}`,
+      );
+    }
+    const entries: unknown[] = values;
+    for (const value of entries) {
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        !('name' in value) ||
+        typeof value.name !== 'string' ||
+        !('passed' in value) ||
+        typeof value.passed !== 'boolean' ||
+        !('ran' in value) ||
+        typeof value.ran !== 'boolean' ||
+        ('timedOut' in value && typeof value.timedOut !== 'boolean') ||
+        ('outputLimitExceeded' in value &&
+          typeof value.outputLimitExceeded !== 'boolean') ||
+        ('stdout' in value &&
+          value.stdout !== undefined &&
+          typeof value.stdout !== 'string') ||
+        ('stderr' in value &&
+          value.stderr !== undefined &&
+          typeof value.stderr !== 'string')
+      ) {
+        throw new TypeError(`Invalid replacement test result: ${parentName}`);
+      }
+      if (ancestors.has(value)) {
+        throw new Error(`Circular test result replacement: ${value.name}`);
+      }
+      ancestors.add(value);
+      if ('replaceWith' in value && value.replaceWith !== undefined) {
+        validate(value.replaceWith, value.name);
+      }
+      ancestors.delete(value);
+    }
+  };
+  validate(replacements, name);
+}
+
+function validateAfterHookResult(
+  value: unknown,
+  hooksPath: string,
+  name: string,
+): asserts value is AfterHookModifiedResult {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    (!('passed' in value) && !('replaceWith' in value)) ||
+    ('passed' in value && typeof value.passed !== 'boolean')
+  ) {
+    throw new TypeError(
+      `${hooksPath}: after must return { passed: boolean, replaceWith?: TestResult[] }, { replaceWith: TestResult[] }, or undefined`,
+    );
+  }
+  if ('replaceWith' in value) validateReplacements(value.replaceWith, name);
+}
+
 function generateTapOutputs(testResult: TestResult): TapOutput[] {
   const outputs: TapOutput[] = [];
-  const ancestors = new Set<TestResult>();
+  if (testResult.replaceWith !== undefined) {
+    validateReplacements(testResult.replaceWith, testResult.name);
+  }
   const add = (result: TestResult) => {
     if (result.replaceWith !== undefined) {
-      if (!Array.isArray(result.replaceWith) || result.replaceWith.length === 0) {
-        throw new Error(
-          `Test result replacement must be a non-empty array: ${result.name}`,
-        );
-      }
-      if (ancestors.has(result)) {
-        throw new Error(`Circular test result replacement: ${result.name}`);
-      }
-      ancestors.add(result);
       for (const replacement of result.replaceWith) add(replacement);
-      ancestors.delete(result);
     } else {
       outputs.push({
         name: result.name,
@@ -352,24 +410,23 @@ export class Test {
           new AfterHookContext(this, cleanroom, result),
         );
         if (override !== undefined) {
-          if (
-            typeof override !== 'object' ||
-            override === null ||
-            !('passed' in override) ||
-            typeof override.passed !== 'boolean'
-          ) {
-            throw new TypeError(
-              `${path.join(this.path, 'hooks.mjs')}: after must return { passed: boolean } or undefined`,
-            );
-          }
+          validateAfterHookResult(
+            override,
+            path.join(this.path, 'hooks.mjs'),
+            this.name,
+          );
           if (runStarted) {
+            const passed = override.passed ?? result.passed;
             result = {
               ...result,
-              passed: override.passed,
+              passed,
               error:
-                !override.passed && result.passed
+                !passed && result.passed
                   ? new Error(`after hook marked test as failed: ${this.name}`)
                   : result.error,
+              ...(override.replaceWith !== undefined && {
+                replaceWith: override.replaceWith,
+              }),
             };
           }
         }
@@ -389,6 +446,7 @@ export class Test {
         try {
           await cleanroom.teardown();
         } catch (error) {
+          delete result.replaceWith;
           result = {
             ...result,
             passed: false,

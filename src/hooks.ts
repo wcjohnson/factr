@@ -63,9 +63,9 @@ export class AfterHookContext extends HookContext {
 export type BeforeHookResult = void;
 
 /** Result type returned by an `after` hook */
-export interface AfterHookModifiedResult {
-  passed: boolean;
-}
+export type AfterHookModifiedResult =
+  | { passed: boolean; replaceWith?: TestResult[] }
+  | { passed?: boolean; replaceWith: TestResult[] };
 
 export type AfterHookResult = void | AfterHookModifiedResult;
 

@@ -6,9 +6,9 @@ export interface TestResult {
   /** Whether the Factorio process was successfully spawned. */
   ran: boolean;
   /** Whether the subprocess exceeded its wall-clock timeout. */
-  timedOut: boolean;
+  timedOut?: boolean;
   /** Whether combined stdout and stderr exceeded the capture limit. */
-  outputLimitExceeded: boolean;
+  outputLimitExceeded?: boolean;
   /** Captured standard output of the test process. */
   stdout?: string;
   /** Captured standard error of the test process. */

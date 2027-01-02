@@ -201,10 +201,21 @@ export async function after(ctx) {
   }
   // Retain the pass/fail result of the unhooked test.
   return undefined;
+
+  // An `after` hook can also return multiple results, in which case the
+  // runner will generate multiple test outputs. The pass/fail result of
+  // the current test will be ignored in lieu of the replacements.
+  // This can be used to implement "sub-tests".
+  return {
+    replaceWith: [
+      { name: `${name}/subtest1`, ran: true, passed: true },
+      { name: `${name}/subtest2`, ran: true, passed: false },
+    ],
+  };
 }
 ```
 
-This hook will run after the corresponding test. It has access to the cleanroom before it is torn down and can retrieve and examine various Factorio output artifacts. It can change the pass/fail result of the test.
+This hook will run after the corresponding test. It has access to the cleanroom before it is torn down and can retrieve and examine various Factorio output artifacts. It can change the pass/fail result of the test, as well as replace the test with a custom series of outputs.
 
 ### Hook Details
 
