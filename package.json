@@ -1,6 +1,6 @@
 {
   "name": "factorio-factr",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "A CLI for running unit tests using Factorio's headless testing modes.",
   "license": "MIT",
   "homepage": "https://github.com/wcjohnson/factr",
