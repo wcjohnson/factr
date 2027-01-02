@@ -2,6 +2,41 @@ import { spawn as spawnProcess } from 'node:child_process';
 import { addAbortListener } from 'node:events';
 import { StringDecoder } from 'node:string_decoder';
 
+export class SpawnError extends Error {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number | undefined;
+  readonly signal: NodeJS.Signals | undefined;
+  readonly timedOut: boolean;
+  readonly outputLimitExceeded: boolean;
+
+  constructor(
+    message: string,
+    diagnostics: {
+      stdout: string;
+      stderr: string;
+      exitCode: number | undefined;
+      signal: NodeJS.Signals | undefined;
+      timedOut: boolean;
+      outputLimitExceeded: boolean;
+    },
+    cause?: Error,
+  ) {
+    super(message, cause ? { cause } : undefined);
+    if (cause) {
+      Object.assign(this, cause);
+      this.cause = cause;
+    }
+    this.name = 'SpawnError';
+    this.stdout = diagnostics.stdout;
+    this.stderr = diagnostics.stderr;
+    this.exitCode = diagnostics.exitCode;
+    this.signal = diagnostics.signal;
+    this.timedOut = diagnostics.timedOut;
+    this.outputLimitExceeded = diagnostics.outputLimitExceeded;
+  }
+}
+
 export function validateTimeout(timeout?: number): void {
   if (
     timeout !== undefined &&
@@ -38,7 +73,7 @@ export async function spawn(
     const stderrChunks: Buffer[] = [];
     let capturedBytes = 0;
     let outputLimitExceeded = false;
-    let failure: Error | undefined;
+    let cause: Error | undefined;
     let timedOut = false;
     const timer =
       timeout === undefined
@@ -51,8 +86,8 @@ export async function spawn(
       signal && addAbortListener(signal, () => {
         if (child.exitCode !== null || child.signalCode !== null) return;
         clearTimeout(timer);
-        failure ??= new Error(`Command cancelled: ${file}`, {
-          cause: signal.reason,
+        cause ??= Object.assign(new Error(`Command cancelled: ${file}`), {
+          reason: signal.reason,
         });
         child.kill('SIGKILL');
       });
@@ -81,7 +116,7 @@ export async function spawn(
       if (chunk.length > remaining) {
         outputLimitExceeded = true;
         clearTimeout(timer);
-        failure ??= new Error(
+        cause ??= new Error(
           `Command output exceeded ${maxOutputBytes} bytes on ${stream}: ${file}`,
         );
         child.kill('SIGKILL');
@@ -94,10 +129,10 @@ export async function spawn(
       capture('stderr', stderrChunks, chunk),
     );
     child.once('error', (error) => {
-      failure ??= error;
+      cause ??= error;
     });
     const onStreamError = (error: Error) => {
-      failure ??= error;
+      cause ??= error;
       child.kill();
     };
     child.stdout.once('error', onStreamError);
@@ -113,22 +148,25 @@ export async function spawn(
       };
       const stdout = decode(stdoutChunks);
       const stderr = decode(stderrChunks);
-      if (failure || timedOut || outputLimitExceeded || exitCode !== 0) {
+      if (cause || timedOut || outputLimitExceeded || exitCode !== 0) {
         const message = timedOut
           ? `Command timed out after ${timeout} milliseconds`
           : signal
             ? `Command was killed with ${signal}`
             : `Command failed with exit code ${exitCode}`;
-        const error = failure ?? new Error(`${message}: ${file}`);
         reject(
-          Object.assign(error, {
-            stdout,
-            stderr,
-            exitCode: exitCode ?? undefined,
-            signal: signal ?? undefined,
-            timedOut,
-            outputLimitExceeded,
-          }),
+          new SpawnError(
+            cause?.message ?? `${message}: ${file}`,
+            {
+              stdout,
+              stderr,
+              exitCode: exitCode ?? undefined,
+              signal: signal ?? undefined,
+              timedOut,
+              outputLimitExceeded,
+            },
+            cause,
+          ),
         );
       } else {
         resolve({ stdout });

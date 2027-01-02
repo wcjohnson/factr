@@ -9,7 +9,7 @@ import { text } from "node:stream/consumers";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Ajv } from "ajv";
-import { factr, BeforeHookContext, AfterHookContext } from "factorio-factr";
+import { factr, BeforeHookContext, AfterHookContext, SpawnError } from "factorio-factr";
 import { FactorioInstance, createFactorioInstance } from "../dist/factorio/factorio-instance.js";
 import { Cleanroom } from "../dist/cleanroom.js";
 import { ModsDir } from "../dist/factorio/mods-dir.js";
@@ -598,6 +598,8 @@ test("Factorio launcher captures stdout and failure diagnostics", async (t) => {
         assert.deepEqual(await result, { stdout });
       } else {
         await assert.rejects(result, (error) => {
+          assert.ok(error instanceof SpawnError);
+          assert.equal(error.name, "SpawnError");
           assert.match(error.message, /Command failed with exit code 7/);
           assert.equal(error.stdout, stdout);
           assert.equal(error.stderr, stderr);
@@ -684,6 +686,7 @@ test("default capture cap is 16 MiB and can be raised", { timeout: 10000 }, asyn
   const size = 16 * 1024 * 1024 + 1;
   const args = ["-e", `process.stdout.write('x'.repeat(${size}));`];
   await assert.rejects(spawnCaptured(process.execPath, args), error => {
+    assert.ok(error instanceof SpawnError);
     assert.equal(error.outputLimitExceeded, true);
     assert.equal(error.timedOut, false);
     assert.equal(error.stdout.length, size - 1);
@@ -693,6 +696,43 @@ test("default capture cap is 16 MiB and can be raised", { timeout: 10000 }, asyn
   });
   const result = await spawnCaptured(process.execPath, args, undefined, undefined, undefined, undefined, size);
   assert.equal(result.stdout.length, size);
+});
+
+test("SpawnError retains its immediate cause", () => {
+  const nested = new Error("nested");
+  const cause = Object.assign(new Error("underlying"), { cause: nested, code: "EXAMPLE" });
+  const error = new SpawnError("spawn failed", {
+    stdout: "", stderr: "", exitCode: undefined, signal: undefined,
+    timedOut: false, outputLimitExceeded: false,
+  }, cause);
+  assert.equal(error.cause, cause);
+  assert.equal(error.cause.cause, nested);
+  assert.equal(error.code, "EXAMPLE");
+});
+
+test("subprocess timeout and cancellation expose SpawnError diagnostics", { timeout: 10000 }, async () => {
+  const args = ["-e", "setInterval(() => {}, 1000)"];
+  await assert.rejects(spawnCaptured(process.execPath, args, undefined, undefined, 200), error => {
+    assert.ok(error instanceof SpawnError);
+    assert.match(error.message, /Command timed out after 200 milliseconds/);
+    assert.equal(error.timedOut, true);
+    assert.equal(error.outputLimitExceeded, false);
+    return true;
+  });
+
+  const controller = new AbortController();
+  const reason = new Error("cancelled by test");
+  await assert.rejects(
+    spawnCaptured(process.execPath, args, undefined, () => controller.abort(reason), undefined, controller.signal),
+    error => {
+      assert.ok(error instanceof SpawnError);
+      assert.match(error.message, /Command cancelled/);
+      assert.match(error.cause.message, /Command cancelled/);
+      assert.equal(error.cause.reason, reason);
+      assert.equal(error.timedOut, false);
+      return true;
+    },
+  );
 });
 
 test("API subprocess timeouts preserve output, run hooks, and permit overrides", { timeout: 10000 }, async (t) => {
@@ -1030,8 +1070,12 @@ test("ran distinguishes spawn failures from signal termination even when after a
       assert.equal(result.ran, terminated);
       assert.equal(result.timedOut, false);
       assert.equal(result.passed, false);
+      assert.ok(result.error instanceof SpawnError);
       if (terminated) assert.equal(result.error.signal, "SIGTERM");
-      else assert.equal(result.error.code, "ENOENT");
+      else {
+        assert.equal(result.error.code, "ENOENT");
+        assert.equal(result.error.cause.code, "ENOENT");
+      }
       await assertCleanroomsRemoved(writePaths);
     });
   }

@@ -9,6 +9,7 @@ import { collectTests } from './test.ts';
 import { validateTimeout } from './util/spawn.ts';
 
 export { BeforeHookContext, AfterHookContext } from './hooks.ts';
+export { SpawnError } from './util/spawn.ts';
 export type {
   BeforeHookResult,
   AfterHookResult,
