@@ -89,6 +89,35 @@ function generateErrorOutput(result: TestResult) {
   return `  stack: ${JSON.stringify(inspect(result.error, { depth: 6 }))}\n`;
 }
 
+interface TapOutput {
+  name: string;
+  passed: boolean;
+  diagnostic?: string;
+}
+
+function generateTapOutputs(
+  testResult: TestResult & { name: string },
+): TapOutput[] {
+  return [
+    {
+      name: testResult.name,
+      passed: testResult.passed,
+      ...(!testResult.passed && {
+        diagnostic: generateErrorOutput(testResult),
+      }),
+    },
+  ];
+}
+
+function formatTapOutput(output: TapOutput, number: number): string {
+  let text = `${output.passed ? 'ok' : 'not ok'} ${number} - ${tapName(output.name)}\n`;
+  if (output.diagnostic !== undefined) {
+    text += `  ---\n  operator: fail\n${output.diagnostic}  ...\n`;
+  }
+  // tap-reader waits for the next line before emitting a result without diagnostics.
+  return `${text}# tests completed\n`;
+}
+
 /**
  * Represents a single run of Factorio with resolved scenario or save parameters.
  *
@@ -587,14 +616,12 @@ export class Tests {
         const result = await Promise.race(running.values());
         running.delete(result.index);
         if (!runSignal.aborted && next < tasks.length) start();
-        let output = `${result.passed ? 'ok' : 'not ok'} ${++completed} - ${tapName(result.name)}\n`;
-        if (!result.passed) {
-          output += `  ---\n  operator: fail\n${generateErrorOutput(result)}  ...\n`;
+        for (const output of generateTapOutputs(result)) {
+          yield formatTapOutput(output, ++completed);
         }
-        yield `${output}# tests completed\n`;
       }
       runSignal.throwIfAborted();
-      yield `1..${tasks.length}\n`;
+      yield `1..${completed}\n`;
     } finally {
       controller.abort(new Error('Test run cancelled'));
       await Promise.all(running.values());

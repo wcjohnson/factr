@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fsp, { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { text } from "node:stream/consumers";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Ajv } from "ajv";
+import tapArc from "tap-arc/src/tap-arc.js";
 import { factr, BeforeHookContext, AfterHookContext, SpawnError } from "factorio-factr";
 import { FactorioInstance, createFactorioInstance } from "../dist/factorio/factorio-instance.js";
 import { Cleanroom } from "../dist/cleanroom.js";
@@ -1443,6 +1445,27 @@ test("formats failure diagnostics as a TAP fail body", async () => {
   ], {});
   const tap = await text(Readable.from(tests.runAll()));
   assert.equal(tap, 'TAP version 13\nnot ok 1 - failed\n  ---\n  operator: fail\n  stack: "{ code: 7 }"\n  ...\n# tests completed\n1..1\n');
+});
+
+test("tap-arc reports a passing test while another test is still running", { timeout: 5000 }, async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  let slowFinished = false;
+  const pass = { passed: true, ran: true, timedOut: false, outputLimitExceeded: false };
+  const tests = new Tests("", [
+    { name: "fast", run: async () => pass },
+    { name: "slow", run: async () => { await gate; slowFinished = true; return pass; } },
+  ], {});
+  const output = new PassThrough();
+  output.resume();
+  const reader = tapArc(Readable.from(tests.runAll(2)), output);
+  const done = once(reader, "end");
+  const [result] = await once(reader, "pass");
+  assert.equal(result.desc, "fast");
+  assert.equal(slowFinished, false);
+  release();
+  await done;
 });
 
 test("API streams results before the remaining Factorio runs complete", { timeout: 5000 }, async (t) => {
