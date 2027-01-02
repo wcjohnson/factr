@@ -13,10 +13,10 @@ import { Cleanroom } from './cleanroom.ts';
 import { builtin_mods } from './factorio/mod-list.ts';
 import schema from './test.schema.json' with { type: 'json' };
 import { allSettledOrThrow } from './util/async.ts';
+import type { TestResult } from './result.ts';
 import {
   BeforeHookContext,
   AfterHookContext,
-  type TestResult,
   type TestHooks,
 } from './hooks.ts';
 
@@ -95,9 +95,7 @@ interface TapOutput {
   diagnostic?: string;
 }
 
-function generateTapOutputs(
-  testResult: TestResult & { name: string },
-): TapOutput[] {
+function generateTapOutputs(testResult: TestResult): TapOutput[] {
   return [
     {
       name: testResult.name,
@@ -179,6 +177,7 @@ export class Test {
   /** Run one test and return its final result after hooks and cleanup. */
   async run(timeout?: number, signal?: AbortSignal): Promise<TestResult> {
     let result: TestResult = {
+      name: this.name,
       passed: false,
       ran: false,
       timedOut: false,
@@ -293,6 +292,7 @@ export class Test {
           this.spec.maxOutputBytes,
         );
         result = {
+          ...result,
           passed: true,
           ran: true,
           timedOut: false,
@@ -304,6 +304,7 @@ export class Test {
         }
       } catch (error) {
         result = {
+          ...result,
           passed: false,
           ran,
           timedOut:
@@ -440,7 +441,7 @@ export class Tests {
     const makeTest = () =>
       new Test(
         test_path,
-        `${suite} / ${name}`,
+        `${suite}/${name}`,
         suite,
         spec,
         this.base_factorio,
@@ -521,7 +522,7 @@ export class Tests {
         .map((save) => {
           const test = makeTest();
           test.save = save;
-          if (saves.length > 1) test.name += `/${save}`;
+          if (saves.length > 1) test.name += `/${path.basename(save)}`;
           return test;
         });
     } else {
@@ -545,7 +546,7 @@ export class Tests {
         ...(await this.expand(test_path, name, suite, spec, control_lua)),
       );
     } catch (error) {
-      this.collection_errors.push({ name: `${suite} / ${name}`, error });
+      this.collection_errors.push({ name: `${suite}/${name}`, error });
     }
   }
 
@@ -571,6 +572,7 @@ export class Tests {
       ...this.collection_errors.map(({ name, error }) => ({
         name,
         run: async (): Promise<TestResult> => ({
+          name,
           passed: false,
           ran: false,
           timedOut: false,
@@ -589,7 +591,7 @@ export class Tests {
     async function run(index: number) {
       const task = tasks[index]!;
       try {
-        return { index, name: task.name, ...(await task.run()) };
+        return { index, ...(await task.run()) };
       } catch (error) {
         return {
           index,

@@ -111,8 +111,8 @@ test("collects and filters suites and test folders by glob", async (t) => {
   await mkdir(join(testsRoot, "smoke-one", "not-a-test"));
 
   const collected = await collectTests(base, testsRoot, "smoke-*", "a*");
-  assert.deepEqual(collected.tests.map(({ suite, name }) => [suite, name]), [["smoke-one", "smoke-one / alpha"]]);
-  assert.deepEqual((await collectTests(base, testsRoot, "other")).tests.map((item) => item.name), ["other / alpha"]);
+  assert.deepEqual(collected.tests.map(({ suite, name }) => [suite, name]), [["smoke-one", "smoke-one/alpha"]]);
+  assert.deepEqual((await collectTests(base, testsRoot, "other")).tests.map((item) => item.name), ["other/alpha"]);
 });
 
 test("rejects malformed specifications with their path", async (t) => {
@@ -187,9 +187,11 @@ test("runs each matching save with isolated config, mods, settings and arguments
   const collected = await collectTests(base, root);
   assert.deepEqual(collected.tests.map((test) => test.save), [join(folder, "a.zip"), join(folder, "b.zip")]);
   assert.deepEqual(collected.tests.map((test) => test.name),
-    ["a.zip", "b.zip"].map((name) => `suite / saves/${join(folder, name)}`));
+    ["a.zip", "b.zip"].map((name) => `suite/saves/${name}`));
   assert.notEqual(collected.tests[0], collected.tests[1]);
-  assert.equal((await collected.tests[0].run()).passed, true);
+  const firstResult = await collected.tests[0].run();
+  assert.equal(firstResult.passed, true);
+  assert.equal(firstResult.name, "suite/saves/a.zip");
   assert.equal(snapshots.length, 1);
   assert.equal((await collected.tests[1].run()).passed, true);
 
@@ -210,6 +212,22 @@ test("runs each matching save with isolated config, mods, settings and arguments
     await assert.rejects(lstat(snapshot.modDir), { code: "ENOENT" });
   }
   assert.equal(await readFile(join(source, "info.json"), "utf8"), '{"name":"example","version":"1.0.0"}');
+});
+
+test("multiple saves use basenames even when matching different directories", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "nested", { save: "**/*.zip" });
+  for (const directory of ["one", "two"]) {
+    await mkdir(join(folder, directory));
+    await writeFile(join(folder, directory, "same.zip"), "");
+  }
+  const collected = await collectTests(base, root);
+  assert.deepEqual(collected.tests.map((test) => test.name), [
+    "suite/nested/same.zip", "suite/nested/same.zip",
+  ]);
+  assert.deepEqual(collected.tests.map((test) => test.save), [
+    join(folder, "one", "same.zip"), join(folder, "two", "same.zip"),
+  ]);
 });
 
 test("expands scenarios in folder mods", async (t) => {
@@ -276,7 +294,7 @@ test("rejects control.lua combined with scenario or save before launching Factor
       const collected = await collectTests(base, root);
       assert.equal(collected.tests.length, 0);
       const tap = await text(Readable.from(collected.runAll(1)));
-      assert.match(tap, /^not ok 1 - suite \/ conflict$/m);
+      assert.match(tap, /^not ok 1 - suite\/conflict$/m);
       assert.match(tap, diagnostic);
       assert.equal(run.mock.callCount(), 0);
     });
@@ -289,7 +307,7 @@ test("control.lua creates a temporary scenario and cleanroom is removed on failu
   const collected = await collectTests(base, root);
   assert.equal(collected.tests.length, 1);
   const [item] = collected.tests;
-  assert.equal(item.name, "suite / control");
+  assert.equal(item.name, "suite/control");
   assert.equal(item.scenario, undefined);
   assert.equal(item.scenario_mod, undefined);
   assert.equal(item.save, undefined);
@@ -302,6 +320,7 @@ test("control.lua creates a temporary scenario and cleanroom is removed on failu
     throw new Error("Factorio failed");
   });
   const result = await item.run();
+  assert.equal(result.name, "suite/control");
   assert.equal(result.passed, false);
   assert.match(result.error.message, /Factorio failed/);
   await assert.rejects(lstat(modDir), { code: "ENOENT" });
@@ -343,6 +362,7 @@ test("returns preparation and teardown failures without losing either error", as
     throw teardownError;
   });
   const result = await item.run();
+  assert.equal(result.name, "setup");
   assert.equal(result.passed, false);
   assert.equal(result.ran, false);
   assert.ok(result.error instanceof AggregateError);
@@ -358,7 +378,7 @@ test("returns the aborted result without preparing a cleanroom", async (t) => {
   controller.abort(reason);
   const result = await item.run(undefined, controller.signal);
   assert.deepEqual(result, {
-    passed: false, ran: false, timedOut: false, outputLimitExceeded: false, error: reason,
+    name: "cancel", passed: false, ran: false, timedOut: false, outputLimitExceeded: false, error: reason,
   });
   assert.equal(setup.mock.callCount(), 0);
 });
@@ -375,11 +395,14 @@ test("returns subprocess diagnostics and after-hook overrides", async (t) => {
   });
   for (const accept of [false, true]) {
     const item = new Test(folder, "timeout", "suite", {}, base, undefined,
-      async () => accept ? { passed: true } : undefined);
+      async (ctx) => {
+        assert.equal(ctx.result.name, "timeout");
+        return accept ? { passed: true } : undefined;
+      });
     item.control_lua = join(folder, "control.lua");
     const result = await item.run();
     assert.deepEqual(result, {
-      passed: accept, ran: true, timedOut: true, outputLimitExceeded: false,
+      name: "timeout", passed: accept, ran: true, timedOut: true, outputLimitExceeded: false,
       stdout: "partial output", error,
     });
   }
@@ -558,6 +581,7 @@ test("direct Test runs use constructor callbacks without loading hook files", as
     },
     async (context) => {
       assert.ok(context instanceof AfterHookContext);
+      assert.equal(context.result.name, "injected");
       assert.equal(context.result.ran, true);
       assert.equal(context.readStdout(), "prepared");
       await writeFile(join(folder, "after.txt"), "checked");
@@ -568,6 +592,7 @@ test("direct Test runs use constructor callbacks without loading hook files", as
     return { stdout: await readFile(join(this.write_data_path, "input.txt"), "utf8") };
   });
   const result = await item.run();
+  assert.equal(result.name, "injected");
   assert.equal(result.passed, false);
   assert.equal(result.ran, true);
   assert.equal(result.stdout, "prepared");
@@ -604,6 +629,7 @@ test("normalizes stdout only when an after hook is present", async (t) => {
       const item = new Test(folder, "stdout", "suite", {}, base, async () => {}, after);
       item.control_lua = join(folder, "control.lua");
       const result = await item.run();
+      assert.equal(result.name, "stdout");
       assert.equal(result.passed, true);
       assert.equal(result.stdout, hasAfter ? expected : undefined);
       assert.equal(reads, hasAfter ? 1 : 0);
@@ -637,7 +663,7 @@ test("after context reads UTF-8 script-output files and rejects missing files", 
   await mkdir(join(cleanroom.factorio.write_data_path, "script-output", "nested"), { recursive: true });
   await writeFile(join(cleanroom.factorio.write_data_path, "script-output", "nested", "result.txt"), "result \u00e9");
   const ctx = new AfterHookContext(new Test(folder, "output", "suite", {}, base), cleanroom, {
-    passed: true, ran: true, timedOut: false, outputLimitExceeded: false,
+    name: "output", passed: true, ran: true, timedOut: false, outputLimitExceeded: false,
   });
   assert.equal(await ctx.readScriptOutput("nested/result.txt"), "result \u00e9");
   assert.equal(ctx.readStdout(), undefined);
@@ -955,7 +981,7 @@ test("cancelling one API run leaves concurrent runs and process signal handlers 
   assert.equal(results[0].status, "rejected");
   assert.match(results[0].reason.message, /cancel only one/);
   assert.equal(results[1].status, "fulfilled");
-  assert.match(results[1].value, /^ok 1 - suite \/ keep$/m);
+  assert.match(results[1].value, /^ok 1 - suite\/keep$/m);
   assert.equal(children.get("keep").exitCode, 0);
   assert.ok(children.get("cancel").exitCode !== null || children.get("cancel").signalCode !== null);
   assert.deepEqual(["SIGINT", "SIGTERM"].map(signal => process.listenerCount(signal)), listeners);
@@ -997,7 +1023,7 @@ export async function after(ctx) {
       let output = "";
       for await (const chunk of tap) {
         output += chunk.toString();
-        if (output.includes("suite / fast")) {
+        if (output.includes("suite/fast")) {
           if (mode === "destroy") tap.destroy();
           break;
         }
@@ -1181,7 +1207,7 @@ export async function after(ctx) {
   });
   const collected = await collectTests(base, root);
   const tap = await text(Readable.from(collected.runAll(1)));
-  assert.match(tap, /^ok 1 - suite \/ hooked$/m);
+  assert.match(tap, /^ok 1 - suite\/hooked$/m);
   assert.equal(await readFile(join(folder, "after.txt"), "utf8"), "checked");
 });
 
@@ -1371,8 +1397,8 @@ FactorioInstance.prototype.run = async function (args, onSpawn, timeout) {
       assert.match(result.stdout, /\u2713.*scenario-suite\/scenarios\/example\/alpha/);
       assert.match(result.stdout, /\u2717.*scenario-suite\/scenarios\/example\/beta/);
     }
-    assert.match(result.stdout, /first-suite \/ failure/);
-    assert.match(result.stdout, /second-suite \/ saves\//);
+    assert.match(result.stdout, /first-suite\/failure/);
+    assert.match(result.stdout, /second-suite\/saves\//);
     const record = JSON.parse(await readFile(log, "utf8"));
     assert.equal(record.pid, result.pid, "Factorio launches must originate in the CLI process");
     assert.equal(record.maximum, expected);
@@ -1380,8 +1406,8 @@ FactorioInstance.prototype.run = async function (args, onSpawn, timeout) {
     assert.deepEqual(record.timeouts, Array(6).fill(option.includes("--timeout") ? 1000 : null));
   }
 
-  const passingName = "second-suite / passing";
-  const saveNames = ["a.zip", "b.zip"].map((name) => `second-suite / saves/${join(saves, name)}`);
+  const passingName = "second-suite/passing";
+  const saveNames = ["a.zip", "b.zip"].map((name) => `second-suite/saves/${name}`);
   for (const flag of ["--test-filter", "--tests-filter"]) {
     for (const [filter, expectedNames] of [
       ["second-suite/passing", [passingName]],
@@ -1420,9 +1446,10 @@ FactorioInstance.prototype.run = async function (args, onSpawn, timeout) {
 test("reports failures and safely formats names across repeated TAP runs", async () => {
   const tests = new Tests("", [
     { name: "literal # TODO hidden\nBail out! not ok 99 - injected", run: async () =>
-      ({ passed: true, ran: true, timedOut: false, outputLimitExceeded: false }) },
+      ({ name: "literal # TODO hidden\nBail out! not ok 99 - injected",
+        passed: true, ran: true, timedOut: false, outputLimitExceeded: false }) },
     { name: "execution failure", run: async () =>
-      ({ passed: false, ran: true, timedOut: false, outputLimitExceeded: false,
+      ({ name: "execution failure", passed: false, ran: true, timedOut: false, outputLimitExceeded: false,
         error: new Error("mock error\nBail out! injected") }) },
   ], {});
   await tests.add("", "discovery failure", "suite", {});
@@ -1434,17 +1461,27 @@ test("reports failures and safely formats names across repeated TAP runs", async
     assert.equal((tap.match(/^not ok /gm) ?? []).length, 2);
     assert.match(tap, /literal \\# TODO hidden\\nBail out\\! not ok 99 - injected/);
     assert.match(tap, /mock error/);
+    assert.match(tap, /not ok \d+ - suite\/discovery failure/);
     assert.match(tap, /Specify exactly one of scenario or save/);
   }
 });
 
 test("formats failure diagnostics as a TAP fail body", async () => {
   const tests = new Tests("", [
-    { name: "failed", run: async () =>
-      ({ passed: false, ran: true, timedOut: false, outputLimitExceeded: false, error: { code: 7 } }) },
+    { name: "original", run: async () =>
+      ({ name: "failed", passed: false, ran: true, timedOut: false, outputLimitExceeded: false, error: { code: 7 } }) },
   ], {});
   const tap = await text(Readable.from(tests.runAll()));
   assert.equal(tap, 'TAP version 13\nnot ok 1 - failed\n  ---\n  operator: fail\n  stack: "{ code: 7 }"\n  ...\n# tests completed\n1..1\n');
+});
+
+test("names results for unexpected test runner errors", async () => {
+  const tests = new Tests("", [
+    { name: "unexpected", run: async () => { throw new Error("runner failed"); } },
+  ], {});
+  const tap = await text(Readable.from(tests.runAll()));
+  assert.match(tap, /^not ok 1 - unexpected$/m);
+  assert.match(tap, /runner failed/);
 });
 
 test("tap-arc reports a passing test while another test is still running", { timeout: 5000 }, async (t) => {
@@ -1454,8 +1491,8 @@ test("tap-arc reports a passing test while another test is still running", { tim
   let slowFinished = false;
   const pass = { passed: true, ran: true, timedOut: false, outputLimitExceeded: false };
   const tests = new Tests("", [
-    { name: "fast", run: async () => pass },
-    { name: "slow", run: async () => { await gate; slowFinished = true; return pass; } },
+    { name: "fast", run: async () => ({ ...pass, name: "fast" }) },
+    { name: "slow", run: async () => { await gate; slowFinished = true; return { ...pass, name: "slow" }; } },
   ], {});
   const output = new PassThrough();
   output.resume();
@@ -1491,7 +1528,7 @@ test("API streams results before the remaining Factorio runs complete", { timeou
   try {
     for await (const chunk of stream) {
       tap += chunk.toString();
-      if (tap.includes("smoke / fast")) {
+      if (tap.includes("smoke/fast")) {
         assert.equal(slowFinished, false);
         release();
         break;
@@ -1501,7 +1538,7 @@ test("API streams results before the remaining Factorio runs complete", { timeou
     release();
   }
   assert.match(tap, /^TAP version 13\n/);
-  assert.match(tap, /ok 1 - smoke \/ fast/);
+  assert.match(tap, /ok 1 - smoke\/fast/);
 });
 
 test("API runs are independent and do not write to the terminal or set exit status", async (t) => {
@@ -1534,8 +1571,8 @@ test("API runs are independent and do not write to the terminal or set exit stat
   assert.equal(launches, 4);
   for (const tap of outputs) {
     assert.match(tap, /^TAP version 13\n/);
-    assert.match(tap, /^not ok 1 - smoke \/ fail$/m);
-    assert.match(tap, /^ok 2 - smoke \/ pass$/m);
+    assert.match(tap, /^not ok 1 - smoke\/fail$/m);
+    assert.match(tap, /^ok 2 - smoke\/pass$/m);
     assert.match(tap, /Factorio failed/);
     assert.match(tap, /\n1\.\.2\n$/);
     assert.doesNotMatch(tap, /ignored|\u001b|total:/);
@@ -1644,8 +1681,8 @@ test("CLI runs real Factorio and reports pass, failure and filters", {
   const tap = await text(factr({
     testsPath: testsRoot, factorioPath: process.env.FACTR_INTEGRATION_FACTORIO,
   }).tap);
-  assert.match(tap, /^ok \d+ - smoke \/ pass$/m);
-  assert.match(tap, /^not ok \d+ - smoke \/ fail$/m);
+  assert.match(tap, /^ok \d+ - smoke\/pass$/m);
+  assert.match(tap, /^not ok \d+ - smoke\/fail$/m);
   assert.match(tap, /\n1\.\.2\n$/);
 
   const dev = spawnSync(process.execPath, [
@@ -1703,8 +1740,8 @@ export async function after(context) {
   const tap = await text(factr({
     testsPath: testsRoot, factorioPath: process.env.FACTR_INTEGRATION_FACTORIO, jobs: 2,
   }).tap);
-  assert.match(tap, /^ok \d+ - hooks \/ pass$/m);
-  assert.match(tap, /^not ok \d+ - hooks \/ fail$/m);
+  assert.match(tap, /^ok \d+ - hooks\/pass$/m);
+  assert.match(tap, /^not ok \d+ - hooks\/fail$/m);
   assert.match(tap, /\n1\.\.2\n$/);
   await Promise.all(["pass", "fail"].map(async (name) => {
     const report = JSON.parse(await readFile(join(testsRoot, "hooks", name, "hook-result.json"), "utf8"));

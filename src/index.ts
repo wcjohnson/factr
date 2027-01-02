@@ -13,9 +13,9 @@ export { SpawnError } from './util/spawn.ts';
 export type {
   BeforeHookResult,
   AfterHookResult,
-  TestResult,
   TestHooks,
 } from './hooks.ts';
+export type { TestResult } from './result.ts';
 
 export interface FactrOptions {
   /** Root directory containing test suites. */

@@ -145,7 +145,7 @@ Any mods you want to be available in the cleanroom must be given in the `mods` f
 
 ### Globbing
 
-Globbing over scenarios or saves creates multiple tests, one for each object matching the glob. A test spec that globs over scenarios generates `<suite>/<test>/<scenarioMod>/<scenarioName>` where the scenario fields range over the matched glob. A test spec that globs over save files generates `<suite>/<test>/<savePath>` where savePath ranges over the matched glob.
+Globbing over scenarios or saves creates multiple tests, one for each object matching the glob. Basic tests and single-save matches are named `<suite>/<test>`. Scenarios are named `<suite>/<test>/<scenarioMod>/<scenarioName>`. When multiple saves match, each is named `<suite>/<test>/<saveFilename>` using the basename; saves in different directories with the same filename have the same test name.
 
 ### Test Configuration
 
@@ -180,7 +180,8 @@ This hook will run before the corresponding test, and can be used to perform set
 ```js
 // hooks.mjs
 export async function after(ctx) {
-  // Find out whether the test ran and passed
+  // Find out which test ran and whether it passed
+  const name = ctx.result.name;
   const ran = ctx.result.ran;
   const passed = ctx.result.passed;
   // Read Factorio's log file for the test run.

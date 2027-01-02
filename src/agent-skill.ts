@@ -60,9 +60,10 @@ end)
   helpers/assets.
 - Otherwise set exactly one field: "scenario": "my-mod/test-*" matches directories
   in the installed mod's scenarios folder; "save": "saves/*.zip" matches files
-  relative to the test directory. Each match runs separately. Scenario names are
-  suite/test/mod/scenario. ZIP mods require exact scenarios, e.g. my-mod/test-basic;
-  unpack the mod for globbing. Saves must contain their own test logic.
+  relative to the test directory. Each match runs separately. Basic and single-save
+  names are suite/test; multiple saves use suite/test/filename (basenames can repeat).
+  Scenario names are suite/test/mod/scenario. ZIP mods require exact scenarios,
+  e.g. my-mod/test-basic; unpack the mod for globbing. Saves need their own test logic.
 - Each run has isolated config, mod list, settings, and writable data; user
   settings/mod selections are not inherited. Put the current checkout and
   dependencies in the selected install's mods directory; prefer folders/links
@@ -88,7 +89,8 @@ no package.json is needed. Hooks run per resolved test.
 
 - Setup: before copies fixtures from the test directory into the cleanroom data
   directory with await ctx.copyFileToDataDir(src, dest).
-- Inspection: after runs before cleanup. ctx.result.ran indicates launch;
+- Inspection: after runs before cleanup. ctx.result.name identifies the test;
+  ctx.result.ran indicates launch;
   ctx.result.passed is the initial outcome. Use await ctx.readLog() for Factorio's
   log, ctx.readStdout() for captured stdout, and await ctx.readScriptOutput(file)
   for files your Lua test writes under script-output. Files may be absent on failure.

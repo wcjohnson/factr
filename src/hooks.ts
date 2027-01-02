@@ -1,24 +1,8 @@
 import type { Cleanroom } from './cleanroom.ts';
 import type { Test } from './test.ts';
+import type { TestResult } from './result.ts';
 import { readFile, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-
-export interface TestResult {
-  /** Did the test pass? */
-  passed: boolean;
-  /** Whether the Factorio process was successfully spawned. */
-  ran: boolean;
-  /** Whether the subprocess exceeded its wall-clock timeout. */
-  timedOut: boolean;
-  /** Whether combined stdout and stderr exceeded the capture limit. */
-  outputLimitExceeded: boolean;
-  /** Captured standard output of the test process. */
-  stdout?: string;
-  /** Captured standard error of the test process. */
-  stderr?: string;
-  /** JavaScript error thrown during hook or test execution that caused the test to fail, if any. */
-  error?: unknown;
-}
 
 /** Base context for hook execution, providing access to the test and cleanroom environment */
 class HookContext {
