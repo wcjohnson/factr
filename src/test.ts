@@ -142,29 +142,34 @@ export class Test {
     this.after = after;
   }
 
-  async run(timeout?: number, signal?: AbortSignal) {
-    signal?.throwIfAborted();
-    let args: string[];
-    if (this.control_lua) {
-      args = ['--test-scenario', ''];
-    } else if (this.save && !this.scenario && !this.scenario_mod) {
-      args = ['--test-save', this.save];
-    } else if (this.scenario_mod && this.scenario && !this.save) {
-      args = ['--test-scenario', `${this.scenario_mod}/${this.scenario}`];
-    } else {
-      throw new Error(
-        `Test has no single resolved scenario or save: ${this.name}`,
-      );
-    }
-    const cleanroom = new Cleanroom(this.base_factorio);
-    const context = new BeforeHookContext(this, cleanroom);
-    let failed = false;
-    let testError: unknown;
+  /** Run one test and return its final result after hooks and cleanup. */
+  async run(timeout?: number, signal?: AbortSignal): Promise<TestResult> {
+    let result: TestResult = {
+      passed: false,
+      ran: false,
+      timedOut: false,
+      outputLimitExceeded: false,
+    };
+    let cleanroom: Cleanroom | undefined;
     try {
+      signal?.throwIfAborted();
+      let args: string[];
+      if (this.control_lua) {
+        args = ['--test-scenario', ''];
+      } else if (this.save && !this.scenario && !this.scenario_mod) {
+        args = ['--test-save', this.save];
+      } else if (this.scenario_mod && this.scenario && !this.save) {
+        args = ['--test-scenario', `${this.scenario_mod}/${this.scenario}`];
+      } else {
+        throw new Error(
+          `Test '${this.name}' has no single resolved scenario or save. You must specify exactly one of control.lua, scenario, or save.`,
+        );
+      }
+      cleanroom = new Cleanroom(this.base_factorio);
+      const context = new BeforeHookContext(this, cleanroom);
       await cleanroom.setup();
       let runStarted = false;
       let ran = false;
-      let result: TestResult;
       try {
         signal?.throwIfAborted();
         const factorio = cleanroom.factorio;
@@ -200,7 +205,7 @@ export class Test {
             ))
           ) {
             throw new Error(
-              `Mod not found: ${name}${typeof version === 'string' ? ` ${version}` : ''}`,
+              `Could not link mod into cleanroom. Verify that it is available in your Factorio mods directory: ${name}${typeof version === 'string' ? ` ${version}` : ''}`,
             );
           }
         }
@@ -324,24 +329,27 @@ export class Test {
         }
         throw error;
       }
-      if (!result.passed) throw result.error;
     } catch (error) {
-      failed = true;
-      testError = error;
-      throw error;
+      result = { ...result, passed: false, error };
     } finally {
-      try {
-        await cleanroom.teardown();
-      } catch (error) {
-        if (failed) {
-          throw new AggregateError(
-            [testError, error],
-            'Test failed and cleanroom teardown also failed',
-          );
+      if (cleanroom) {
+        try {
+          await cleanroom.teardown();
+        } catch (error) {
+          result = {
+            ...result,
+            passed: false,
+            error: result.passed
+              ? error
+              : new AggregateError(
+                  [result.error, error],
+                  'Test failed and cleanroom teardown also failed',
+                ),
+          };
         }
-        throw error;
       }
     }
+    return result;
   }
 }
 
@@ -528,9 +536,13 @@ export class Tests {
       })),
       ...this.collection_errors.map(({ name, error }) => ({
         name,
-        run: async () => {
-          throw error;
-        },
+        run: async (): Promise<TestResult> => ({
+          passed: false,
+          ran: false,
+          timedOut: false,
+          outputLimitExceeded: false,
+          error,
+        }),
       })),
     ];
     if (!tasks.length) {
@@ -543,10 +555,17 @@ export class Tests {
     async function run(index: number) {
       const task = tasks[index]!;
       try {
-        await task.run();
-        return { index, name: task.name, passed: true, error: undefined };
+        return { index, name: task.name, ...(await task.run()) };
       } catch (error) {
-        return { index, name: task.name, passed: false, error };
+        return {
+          index,
+          name: task.name,
+          passed: false,
+          ran: false,
+          timedOut: false,
+          outputLimitExceeded: false,
+          error,
+        };
       }
     }
     function generateErrorOutput(result: Awaited<ReturnType<typeof run>>) {
@@ -558,10 +577,7 @@ export class Tests {
       running.set(index, run(index));
     };
     try {
-      while (
-        !runSignal.aborted &&
-        next < Math.min(concurrency, tasks.length)
-      ) {
+      while (!runSignal.aborted && next < Math.min(concurrency, tasks.length)) {
         start();
       }
       while (running.size) {

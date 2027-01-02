@@ -16,6 +16,7 @@ export interface TestResult {
   stdout?: string;
   /** Captured standard error of the test process. */
   stderr?: string;
+  /** JavaScript error thrown during hook or test execution that caused the test to fail, if any. */
   error?: unknown;
 }
 

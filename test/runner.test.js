@@ -176,7 +176,10 @@ test("runs each matching save with isolated config, mods, settings and arguments
     configIni: { general: { locale: "en" } },
   }, base);
 
-  await assert.rejects(item.run(), /no single resolved scenario or save/);
+  const unresolved = await item.run();
+  assert.equal(unresolved.passed, false);
+  assert.equal(unresolved.ran, false);
+  assert.match(unresolved.error.message, /no single resolved scenario or save/);
   assert.equal(snapshots.length, 0);
   await writeFile(join(folder, "test.json"), JSON.stringify(item.spec));
   const collected = await collectTests(base, root);
@@ -184,9 +187,9 @@ test("runs each matching save with isolated config, mods, settings and arguments
   assert.deepEqual(collected.tests.map((test) => test.name),
     ["a.zip", "b.zip"].map((name) => `suite / saves/${join(folder, name)}`));
   assert.notEqual(collected.tests[0], collected.tests[1]);
-  await collected.tests[0].run();
+  assert.equal((await collected.tests[0].run()).passed, true);
   assert.equal(snapshots.length, 1);
-  await collected.tests[1].run();
+  assert.equal((await collected.tests[1].run()).passed, true);
 
   assert.equal(snapshots.length, 2);
   assert.notEqual(snapshots[0].modDir, snapshots[1].modDir);
@@ -243,7 +246,7 @@ test("rejects scenario globs in ZIP mods but runs exact scenario names", async (
     const mods = given[given.indexOf("--mod-directory") + 1];
     assert.equal(await readFile(join(mods, "zipmod_1.0.0.zip"), "utf8"), "zip");
   });
-  await item.run();
+  assert.equal((await item.run()).passed, true);
   assert.deepEqual(args.slice(0, 2), ["--test-scenario", "zipmod/alpha"]);
 });
 
@@ -296,7 +299,9 @@ test("control.lua creates a temporary scenario and cleanroom is removed on failu
     assert.equal(await readFile(join(modDir, mod, "scenarios", "test", "control.lua"), "utf8"), "script.finish_test(true)");
     throw new Error("Factorio failed");
   });
-  await assert.rejects(item.run(), /Factorio failed/);
+  const result = await item.run();
+  assert.equal(result.passed, false);
+  assert.match(result.error.message, /Factorio failed/);
   await assert.rejects(lstat(modDir), { code: "ENOENT" });
 });
 
@@ -313,11 +318,69 @@ test("reports both execution and teardown failures", async (t) => {
   t.mock.method(FactorioInstance.prototype, "run", async () => {
     throw new Error("execution failed");
   });
-  await assert.rejects(item.run(), (error) => {
-    assert.ok(error instanceof AggregateError);
-    assert.deepEqual(error.errors.map((cause) => cause.message), ["execution failed", "teardown failed"]);
-    return true;
+  const result = await item.run();
+  assert.equal(result.passed, false);
+  assert.ok(result.error instanceof AggregateError);
+  assert.deepEqual(result.error.errors.map((cause) => cause.message), ["execution failed", "teardown failed"]);
+});
+
+test("returns preparation and teardown failures without losing either error", async (t) => {
+  const { root, base } = await fixture(t);
+  const item = new Test(root, "setup", "suite", {}, base);
+  item.control_lua = join(root, "control.lua");
+  const setupError = new Error("setup failed");
+  const teardownError = new Error("teardown failed");
+  const setup = Cleanroom.prototype.setup;
+  const teardown = Cleanroom.prototype.teardown;
+  t.mock.method(Cleanroom.prototype, "setup", async function () {
+    await setup.call(this);
+    throw setupError;
   });
+  t.mock.method(Cleanroom.prototype, "teardown", async function () {
+    await teardown.call(this);
+    throw teardownError;
+  });
+  const result = await item.run();
+  assert.equal(result.passed, false);
+  assert.equal(result.ran, false);
+  assert.ok(result.error instanceof AggregateError);
+  assert.deepEqual(result.error.errors, [setupError, teardownError]);
+});
+
+test("returns the aborted result without preparing a cleanroom", async (t) => {
+  const { root, base } = await fixture(t);
+  const item = new Test(root, "cancel", "suite", {}, base);
+  const setup = t.mock.method(Cleanroom.prototype, "setup");
+  const controller = new AbortController();
+  const reason = new Error("already cancelled");
+  controller.abort(reason);
+  const result = await item.run(undefined, controller.signal);
+  assert.deepEqual(result, {
+    passed: false, ran: false, timedOut: false, outputLimitExceeded: false, error: reason,
+  });
+  assert.equal(setup.mock.callCount(), 0);
+});
+
+test("returns subprocess diagnostics and after-hook overrides", async (t) => {
+  const { root, base } = await fixture(t);
+  const folder = await testFolder(root, "suite", "timeout-result", {}, "");
+  const error = Object.assign(new Error("timed out"), {
+    stdout: "partial output", timedOut: true, outputLimitExceeded: false,
+  });
+  t.mock.method(FactorioInstance.prototype, "run", async (args, onSpawn) => {
+    onSpawn();
+    throw error;
+  });
+  for (const accept of [false, true]) {
+    const item = new Test(folder, "timeout", "suite", {}, base, undefined,
+      async () => accept ? { passed: true } : undefined);
+    item.control_lua = join(folder, "control.lua");
+    const result = await item.run();
+    assert.deepEqual(result, {
+      passed: accept, ran: true, timedOut: true, outputLimitExceeded: false,
+      stdout: "partial output", error,
+    });
+  }
 });
 
 test("parallel saves settle before hooks and cleanup, retaining all failures", async (t) => {
@@ -376,15 +439,14 @@ export async function after(ctx) {
         assert.equal(settingsStarted, true);
         assert.equal(settled, false);
         release();
-        await assert.rejects(run, (error) => {
-          if (settingsFail) {
-            assert.ok(error instanceof AggregateError);
-            assert.deepEqual(error.errors, [listError, settingsError]);
-          } else {
-            assert.equal(error, listError);
-          }
-          return true;
-        });
+        const result = await run;
+        assert.equal(result.passed, false);
+        if (settingsFail) {
+          assert.ok(result.error instanceof AggregateError);
+          assert.deepEqual(result.error.errors, [listError, settingsError]);
+        } else {
+          assert.equal(result.error, listError);
+        }
         assert.equal(await readFile(join(folder, "after.txt"), "utf8"), "checked");
         assert.equal(launch.mock.calls.length, 0);
       } finally {
@@ -503,7 +565,11 @@ test("direct Test runs use constructor callbacks without loading hook files", as
   t.mock.method(FactorioInstance.prototype, "run", async function () {
     return { stdout: await readFile(join(this.write_data_path, "input.txt"), "utf8") };
   });
-  await assert.rejects(item.run(), /after hook marked test as failed/);
+  const result = await item.run();
+  assert.equal(result.passed, false);
+  assert.equal(result.ran, true);
+  assert.equal(result.stdout, "prepared");
+  assert.match(result.error.message, /after hook marked test as failed/);
   assert.equal(await readFile(join(folder, "after.txt"), "utf8"), "checked");
 });
 
@@ -535,7 +601,9 @@ test("normalizes stdout only when an after hook is present", async (t) => {
       } : undefined;
       const item = new Test(folder, "stdout", "suite", {}, base, async () => {}, after);
       item.control_lua = join(folder, "control.lua");
-      await item.run();
+      const result = await item.run();
+      assert.equal(result.passed, true);
+      assert.equal(result.stdout, hasAfter ? expected : undefined);
       assert.equal(reads, hasAfter ? 1 : 0);
     });
   }
@@ -551,7 +619,10 @@ test("logfile read errors propagate without preventing cleanroom teardown", asyn
     });
   item.control_lua = join(folder, "control.lua");
   t.mock.method(FactorioInstance.prototype, "run", async () => ({ stdout: "" }));
-  await assert.rejects(item.run(), { code: "ENOENT" });
+  const result = await item.run();
+  assert.equal(result.passed, false);
+  assert.equal(result.ran, true);
+  assert.equal(result.error.code, "ENOENT");
   await assertCleanroomsRemoved(writePaths);
 });
 
@@ -956,7 +1027,10 @@ test("cancellation before launch never spawns Factorio and still cleans up prepa
     });
   item.control_lua = join(folder, "control.lua");
   const run = t.mock.method(FactorioInstance.prototype, "run", async () => ({ stdout: "" }));
-  await assert.rejects(item.run(undefined, controller.signal), /cancel before launch/);
+  const cancelledResult = await item.run(undefined, controller.signal);
+  assert.equal(cancelledResult.passed, false);
+  assert.equal(cancelledResult.ran, false);
+  assert.match(cancelledResult.error.message, /cancel before launch/);
   assert.equal(run.mock.calls.length, 0);
   assert.equal(result.ran, false);
   assert.equal(result.timedOut, false);
@@ -1066,10 +1140,12 @@ test("ran distinguishes spawn failures from signal termination even when after a
           return { passed: true };
         });
       item.control_lua = join(folder, "control.lua");
-      await item.run();
+      const finalResult = await item.run();
       assert.equal(result.ran, terminated);
       assert.equal(result.timedOut, false);
       assert.equal(result.passed, false);
+      assert.equal(finalResult.passed, true);
+      assert.equal(finalResult.error, result.error);
       assert.ok(result.error instanceof SpawnError);
       if (terminated) assert.equal(result.error.signal, "SIGTERM");
       else {
@@ -1341,8 +1417,11 @@ FactorioInstance.prototype.run = async function (args, onSpawn, timeout) {
 
 test("reports failures and safely formats names across repeated TAP runs", async () => {
   const tests = new Tests("", [
-    { name: "literal # TODO hidden\nBail out! not ok 99 - injected", run: async () => {} },
-    { name: "execution failure", run: async () => { throw new Error("mock error\nBail out! injected"); } },
+    { name: "literal # TODO hidden\nBail out! not ok 99 - injected", run: async () =>
+      ({ passed: true, ran: true, timedOut: false, outputLimitExceeded: false }) },
+    { name: "execution failure", run: async () =>
+      ({ passed: false, ran: true, timedOut: false, outputLimitExceeded: false,
+        error: new Error("mock error\nBail out! injected") }) },
   ], {});
   await tests.add("", "discovery failure", "suite", {});
   for (let i = 0; i < 2; i++) {
@@ -1359,7 +1438,8 @@ test("reports failures and safely formats names across repeated TAP runs", async
 
 test("formats failure diagnostics as a TAP fail body", async () => {
   const tests = new Tests("", [
-    { name: "failed", run: async () => { throw { code: 7 }; } },
+    { name: "failed", run: async () =>
+      ({ passed: false, ran: true, timedOut: false, outputLimitExceeded: false, error: { code: 7 } }) },
   ], {});
   const tap = await text(Readable.from(tests.runAll()));
   assert.equal(tap, 'TAP version 13\nnot ok 1 - failed\n  ---\n  operator: fail\n  stack: "{ code: 7 }"\n  ...\n# tests completed\n1..1\n');
@@ -1639,7 +1719,7 @@ test("real Factorio runs a mod scenario and a generated save", {
     "script.on_event(defines.events.on_tick, function() script.finish_test(true) end)");
   const collection = new Tests(root, [], base);
   const [scenario] = await collection.expand(root, "scenario", "suite", { scenario: "example/s*", ticks: 120 });
-  await scenario.run();
+  assert.equal((await scenario.run()).passed, true);
   const cleanroom = new Cleanroom(base);
   try {
     await cleanroom.setup();
@@ -1649,5 +1729,5 @@ test("real Factorio runs a mod scenario and a generated save", {
     await cleanroom.teardown();
   }
   const [save] = await collection.expand(root, "save", "suite", { save: "*.zip", ticks: 2 });
-  await save.run();
+  assert.equal((await save.run()).passed, true);
 });
