@@ -15,4 +15,6 @@ export interface TestResult {
   stderr?: string;
   /** JavaScript error thrown during hook or test execution that caused the test to fail, if any. */
   error?: unknown;
+  /** Replace this result's output with these results. Must be non-empty and acyclic; replacements may themselves be replaced. */
+  replaceWith?: TestResult[];
 }

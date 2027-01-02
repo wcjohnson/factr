@@ -1475,6 +1475,91 @@ test("formats failure diagnostics as a TAP fail body", async () => {
   assert.equal(tap, 'TAP version 13\nnot ok 1 - failed\n  ---\n  operator: fail\n  stack: "{ code: 7 }"\n  ...\n# tests completed\n1..1\n');
 });
 
+test("replaces a test result with numbered nested TAP results", async () => {
+  const pass = (name) => ({ name, passed: true, ran: true, timedOut: false, outputLimitExceeded: false });
+  const failure = { ...pass("child/fail # detail"), passed: false, error: new Error("child failed") };
+  const shared = pass("child/pass");
+  const result = {
+    ...pass("parent"),
+    passed: false,
+    error: new Error("parent failure hidden"),
+    replaceWith: [shared, { ...pass("nested"), replaceWith: [failure, shared] }],
+  };
+  const tests = new Tests("", [
+    { name: "parent", run: async () => result },
+    { name: "other", run: async () => pass("other") },
+  ], {});
+  const tap = await text(Readable.from(tests.runAll(1)));
+  assert.match(tap, /^ok 1 - child\/pass$/m);
+  assert.match(tap, /^not ok 2 - child\/fail \\# detail$/m);
+  assert.match(tap, /^ok 3 - child\/pass$/m);
+  assert.match(tap, /^ok 4 - other$/m);
+  assert.match(tap, /child failed/);
+  assert.doesNotMatch(tap, /parent failure hidden| - parent| - nested/);
+  assert.match(tap, /\n1\.\.4\n$/);
+
+  const output = new PassThrough();
+  output.resume();
+  const reader = tapArc(Readable.from([tap]), output);
+  const [{ summary, plan, ok }] = await once(reader, "done");
+  assert.equal(summary.total, 4);
+  assert.equal(summary.fail, 1);
+  assert.equal(plan.end, 4);
+  assert.equal(ok, false);
+});
+
+test("a passing replacement overrides a failed parent", async () => {
+  const parent = {
+    name: "parent", passed: false, ran: true, timedOut: false, outputLimitExceeded: false,
+    error: new Error("parent failed"),
+    replaceWith: [{ name: "replacement", passed: true, ran: true, timedOut: false, outputLimitExceeded: false }],
+  };
+  const tests = new Tests("", [{ name: "parent", run: async () => parent }], {});
+  const tap = await text(Readable.from(tests.runAll()));
+  assert.match(tap, /^ok 1 - replacement$/m);
+  assert.doesNotMatch(tap, /parent failed|not ok/);
+  assert.match(tap, /\n1\.\.1\n$/);
+  const output = new PassThrough();
+  output.resume();
+  const [{ ok }] = await once(tapArc(Readable.from([tap]), output), "done");
+  assert.equal(ok, true);
+});
+
+test("rejects empty and circular test result replacements", async () => {
+  const empty = { name: "empty", passed: true, ran: true, timedOut: false, outputLimitExceeded: false, replaceWith: [] };
+  const circular = { name: "circular", passed: true, ran: true, timedOut: false, outputLimitExceeded: false };
+  circular.replaceWith = [circular];
+  for (const [result, message] of [
+    [empty, /replacement must be a non-empty array: empty/],
+    [circular, /Circular test result replacement: circular/],
+  ]) {
+    const tests = new Tests("", [{ name: result.name, run: async () => result }], {});
+    await assert.rejects(text(Readable.from(tests.runAll())), message);
+  }
+});
+
+test("invalid replacements cancel and await other running tests", async () => {
+  let stopped = false;
+  const slow = {
+    name: "slow",
+    run: async (timeout, signal) => {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      stopped = true;
+      return { name: "slow", passed: true, ran: true, timedOut: false, outputLimitExceeded: false };
+    },
+  };
+  const invalid = {
+    name: "invalid",
+    run: async () => ({
+      name: "invalid", passed: true, ran: true, timedOut: false,
+      outputLimitExceeded: false, replaceWith: [],
+    }),
+  };
+  const tests = new Tests("", [slow, invalid], {});
+  await assert.rejects(text(Readable.from(tests.runAll(2))), /replacement must be a non-empty array/);
+  assert.equal(stopped, true);
+});
+
 test("names results for unexpected test runner errors", async () => {
   const tests = new Tests("", [
     { name: "unexpected", run: async () => { throw new Error("runner failed"); } },

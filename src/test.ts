@@ -96,15 +96,33 @@ interface TapOutput {
 }
 
 function generateTapOutputs(testResult: TestResult): TapOutput[] {
-  return [
-    {
-      name: testResult.name,
-      passed: testResult.passed,
-      ...(!testResult.passed && {
-        diagnostic: generateErrorOutput(testResult),
-      }),
-    },
-  ];
+  const outputs: TapOutput[] = [];
+  const ancestors = new Set<TestResult>();
+  const add = (result: TestResult) => {
+    if (result.replaceWith !== undefined) {
+      if (!Array.isArray(result.replaceWith) || result.replaceWith.length === 0) {
+        throw new Error(
+          `Test result replacement must be a non-empty array: ${result.name}`,
+        );
+      }
+      if (ancestors.has(result)) {
+        throw new Error(`Circular test result replacement: ${result.name}`);
+      }
+      ancestors.add(result);
+      for (const replacement of result.replaceWith) add(replacement);
+      ancestors.delete(result);
+    } else {
+      outputs.push({
+        name: result.name,
+        passed: result.passed,
+        ...(!result.passed && {
+          diagnostic: generateErrorOutput(result),
+        }),
+      });
+    }
+  };
+  add(testResult);
+  return outputs;
 }
 
 function formatTapOutput(output: TapOutput, number: number): string {
