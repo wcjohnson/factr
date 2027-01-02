@@ -212,6 +212,12 @@ export async function after(ctx) {
       { name: `${name}/subtest2`, ran: true, passed: false },
     ],
   };
+
+  // A special case for FUnit integration: the test can replace its results
+  // with all collected FUnit results from the script output dir.
+  return {
+    replaceWith: await ctx.readFUnitReports(),
+  };
 }
 ```
 
@@ -224,6 +230,28 @@ Hooks receive a context object. Documented use cases for these objects are given
 Hooks **must not** write to stdout so that TAP output on stdout stays valid.
 
 ## Other Use Cases
+
+### FUnit Integration
+
+`factr` deals with individual runs of the Factorio binary as units; we recommend the mod [FUnit](https://mods.factorio.com/mod/funit) as a companion test framework running inside Factorio itself. `factr` contains special support for this use case.
+
+Configure your FUnit tests to write reports:
+
+```lua
+-- `control.lua` alongside your FUnit tests:
+test_runner.report("report-name")
+```
+
+Add an `after` hook to your `factr` test:
+
+```js
+// hooks.mjs
+export async function after(ctx) {
+  return ctx.toFUnitTests();
+}
+```
+
+`factr` will then report each FUnit test result as an individual test output.
 
 ### Node API
 

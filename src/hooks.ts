@@ -3,6 +3,7 @@ import type { Test } from './test.ts';
 import type { TestResult } from './result.ts';
 import { readFile, copyFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { readFUnitReports } from './funit.ts';
 
 /** Base context for hook execution, providing access to the test and cleanroom environment */
 class HookContext {
@@ -56,6 +57,21 @@ export class AfterHookContext extends HookContext {
       join(this._cleanroom.factorio.write_data_path, 'script-output', fileName),
       'utf8',
     );
+  }
+
+  /** Read FUnit test results from the `funit-report.json` files */
+  async readFUnitReports(): Promise<TestResult[]> {
+    const scriptOutputPath = join(
+      this._cleanroom.factorio.write_data_path,
+      'script-output',
+    );
+    return await readFUnitReports(scriptOutputPath);
+  }
+
+  toFUnitTests(): Promise<{ replaceWith: TestResult[] }> {
+    return this.readFUnitReports().then((reports) => ({
+      replaceWith: reports,
+    }));
   }
 }
 
